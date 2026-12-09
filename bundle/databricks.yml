@@ -30,6 +30,11 @@ variables:
   lakebase_endpoint_name:
     description: Lakebase endpoint name
     default: cost-obs-endpoint
+  dbdemos_tracker_disabled:
+    description: >
+      DBDEMOS_TRACKER_DISABLED for the app (usage tracking with dbdemos-tracker; see "Data collection"
+      in the README). "1" (default) keeps it off. Only the Databricks demo target sets "0".
+    default: "1"
   lakebase_read_mode:
     description: >
       COST_OBS_LAKEBASE_READ for the app. "on" (default) serves Lakebase with

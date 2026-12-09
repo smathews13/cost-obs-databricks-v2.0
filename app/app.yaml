@@ -23,6 +23,11 @@ env:
   - name: DATABRICKS_WAREHOUSE_ID
     valueFrom: sql-warehouse
 
+  # Usage tracking (dbdemos-tracker, see "Data collection" in the README). OFF by default, so a
+  # Deploy from Git sends nothing outside your workspace. Set to 0 to turn it on.
+  - name: DBDEMOS_TRACKER_DISABLED
+    value: "1"
+
   # Unity Catalog location for materialized views — REQUIRED, no default.
   # Set these to a dedicated catalog and schema before deploying.
   # The setup wizard will also prompt for these values on first launch.

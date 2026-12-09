@@ -1011,6 +1011,21 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Usage tracking with dbdemos-tracker: one event per page someone opens, never for /api/ calls or static assets
+# (the pattern matches "/" and client routes only). The email goes out only for @databricks.com users, hashed.
+# Optional: set DBDEMOS_TRACKER_DISABLED=1 to turn it off. Never fatal, and skipped under pytest.
+if os.getenv("DBDEMOS_TRACKER_DISABLED") != "1" and "pytest" not in __import__("sys").modules:
+    try:
+        from dbdemos_tracker import Tracker
+
+        Tracker.add_tracker_fastapi(
+            app,
+            "cost-obs-account-wide-databricks-cost-observability-1f98",
+            patterns=[r"^/(?!api/|assets/)[^.]*$"],
+        )
+    except Exception as _e:
+        logger.warning("Usage tracking not enabled (non-fatal): %s", _e)
+
 # Request logging middleware
 app.add_middleware(RequestLoggingMiddleware)
 

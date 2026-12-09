@@ -30,6 +30,9 @@ resources:
             value: ${var.lakebase_read_mode}
           - name: COST_OBS_SETUP_JOB_ID
             value: ${resources.jobs.cost_obs_setup.id}
+          # Usage tracking (dbdemos-tracker): off unless a target turns it on (only the Databricks demo does).
+          - name: DBDEMOS_TRACKER_DISABLED
+            value: ${var.dbdemos_tracker_disabled}
           # Optional env vars — GENIE_SPACE_ID, AI_GATEWAY_USAGE_TABLE,
           # DATABRICKS_ACCOUNT_ID, COST_OBS_WORKSPACES — are intentionally NOT
           # declared here. When their bundle variable is empty (the default),

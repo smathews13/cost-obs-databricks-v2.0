@@ -16,6 +16,8 @@ targets:
       lakebase_endpoint_name: projects/cost-obs-db-v21/branches/production/endpoints/primary
       lakebase_read_mode: on
       genie_space_id: "01f1c74dbd881472b50b041c6519fb01"
+      # The Databricks demo reports page views to dbdemos-tracker; customer deployments do not.
+      dbdemos_tracker_disabled: "0"
     resources:
       apps:
         cost_obs_app:

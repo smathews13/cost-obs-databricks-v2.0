@@ -28,6 +28,8 @@ databricks-sdk==0.155.0
     # via cost-observability-control (pyproject.toml)
 databricks-sql-connector==3.7.4
     # via cost-observability-control (pyproject.toml)
+dbdemos-tracker==0.1.11
+    # via cost-observability-control (pyproject.toml)
 et-xmlfile==2.0.0
     # via openpyxl
 fastapi==0.128.0
