@@ -11,7 +11,7 @@ anyio==4.12.1
     #   watchfiles
 cachetools==7.0.0
     # via cost-observability-control (pyproject.toml)
-certifi==2026.1.4
+certifi==2026.11.20
     # via
     #   httpcore
     #   httpx
