@@ -47,6 +47,7 @@ def test_customer_targets_do_not_put_variables_in_workspace_host():
 def test_cmegdemos_wires_governed_unity_gateway_usage_into_app_and_setup():
     usage_table = "cmegdemos_catalog.cost_obs_2_1.ai_gateway_usage_shared"
     assert CMEGDEMOS["variables"]["ai_gateway_usage_table"] == usage_table
+    assert CMEGDEMOS["variables"]["lakebase_read_mode"] == "shadow"
     app_env = CMEGDEMOS["resources"]["apps"]["cost_obs_app"]["config"]["env"]
     assert {
         "name": "AI_GATEWAY_USAGE_TABLE",

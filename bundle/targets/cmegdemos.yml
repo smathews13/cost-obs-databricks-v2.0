@@ -14,7 +14,9 @@ targets:
       warehouse_id: 9cd919d96b11bf1c
       lakebase_project_name: cost-obs-db-v21
       lakebase_endpoint_name: projects/cost-obs-db-v21/branches/production/endpoints/primary
-      lakebase_read_mode: on
+      # Serve proven warehouse gold while continuously checking Lakebase parity.
+      # The demo's Lakebase copy can be incomplete after idempotent setup reruns.
+      lakebase_read_mode: shadow
       genie_space_id: "01f1c74dbd881472b50b041c6519fb01"
       ai_gateway_usage_table: cmegdemos_catalog.cost_obs_2_1.ai_gateway_usage_shared
       # The Databricks demo: usage tracking follows the Settings > Experimental switch (Databricks accounts only).

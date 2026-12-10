@@ -29,6 +29,7 @@ PAGE_PATTERN = re.compile(r"^/(?!api/|assets/)[^.]*$")
 _CACHE_SECONDS = 45
 
 _cache: dict = {"at": 0.0, "on": False}
+_table_ready = False
 _tracker = None
 _tracker_lock = threading.Lock()
 
@@ -78,15 +79,18 @@ def read_switch() -> dict:
 
 
 def write_switch(enabled: bool, actor: str) -> None:
+    """One warehouse statement. The table is created once per process, not on every click."""
+    global _table_ready
     from backend.db import execute_write
 
-    _ensure_table()
-    execute_write(f"DELETE FROM {_table()}", None)
+    if not _table_ready:
+        _ensure_table()
+        _table_ready = True
     execute_write(
-        f"INSERT INTO {_table()} (enabled, updated_by, updated_at) VALUES (:enabled, :actor, current_timestamp())",
+        f"INSERT OVERWRITE {_table()} (enabled, updated_by, updated_at) VALUES (:enabled, :actor, current_timestamp())",
         {"enabled": enabled, "actor": actor},
     )
-    _cache["at"] = 0.0
+    _cache.update(at=time.monotonic(), on=enabled)
 
 
 def tracking_enabled() -> bool:
@@ -183,8 +187,6 @@ async def put_usage_tracking(request: Request, body: SwitchBody) -> dict:
     except Exception as e:  # noqa: BLE001
         logger.warning("usage tracking switch not saved: %s", e)
         raise HTTPException(status_code=503, detail="The switch was not saved. Try again.") from e
-    state = await asyncio.to_thread(_state)
-    if state["enabled"] != body.enabled:
-        raise HTTPException(status_code=503, detail="The switch was not saved. Try again.")
     logger.info("usage tracking turned %s by a Databricks user", "on" if body.enabled else "off")
-    return state
+    # execute_write raises if the statement fails, so the saved value is the one sent: no read-back round trip.
+    return {"demo_name": DEMO_NAME, "mode": "switch", "enabled": body.enabled, "updated_by": actor}

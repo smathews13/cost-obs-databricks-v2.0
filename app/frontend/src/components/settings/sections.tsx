@@ -223,6 +223,9 @@ function UsageTrackingRow() {
   if (!data) return null;
   const locked = data.mode !== "switch";
   const save = async (enabled: boolean) => {
+    // Flip at once and save in the background; put it back if the save fails.
+    const previous = data;
+    qc.setQueryData(["settings-usage-tracking"], { ...data, enabled });
     setSaving(true);
     try {
       const r = await fetch("/api/settings/usage-tracking", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }) });
@@ -230,6 +233,7 @@ function UsageTrackingRow() {
       qc.setQueryData(["settings-usage-tracking"], await r.json());
       toast(enabled ? "Usage tracking on" : "Usage tracking off");
     } catch {
+      qc.setQueryData(["settings-usage-tracking"], previous);
       toast("Could not save usage tracking");
     } finally {
       setSaving(false);

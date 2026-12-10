@@ -16,10 +16,8 @@ def _client(monkeypatch):
         return [store["row"]] if "row" in store else []
 
     def execute_write(sql, params=None):
-        if sql.startswith("DELETE"):
-            store.pop("row", None)
-        else:
-            store["row"] = {"enabled": params["enabled"], "updated_by": params["actor"]}
+        assert sql.startswith("INSERT OVERWRITE")
+        store["row"] = {"enabled": params["enabled"], "updated_by": params["actor"]}
         return 1
 
     monkeypatch.setattr("backend.db.execute_query", execute_query)
