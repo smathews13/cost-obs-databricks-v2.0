@@ -1011,20 +1011,16 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Usage tracking with dbdemos-tracker: one event per page someone opens, never for /api/ calls or static assets
-# (the pattern matches "/" and client routes only). The email goes out only for @databricks.com users, hashed.
-# Optional: set DBDEMOS_TRACKER_DISABLED=1 to turn it off. Never fatal, and skipped under pytest.
-if os.getenv("DBDEMOS_TRACKER_DISABLED") != "1" and "pytest" not in __import__("sys").modules:
-    try:
-        from dbdemos_tracker import Tracker
+# Usage tracking with dbdemos-tracker (backend/usage_tracking.py): one event per page someone opens, never for
+# /api/ calls or static assets; the email goes out only for @databricks.com users, hashed. Off unless turned on:
+# DBDEMOS_TRACKER_DISABLED=1 forces it off, =0 forces it on, otherwise the Settings > Experimental switch decides,
+# which starts off and which only @databricks.com accounts can see. Never fatal, and skipped under pytest.
+from backend import usage_tracking  # noqa: E402 - imports only FastAPI at load time
 
-        Tracker.add_tracker_fastapi(
-            app,
-            "cost-obs-account-wide-databricks-cost-observability-1f98",
-            patterns=[r"^/(?!api/|assets/)[^.]*$"],
-        )
-    except Exception as _e:
-        logger.warning("Usage tracking not enabled (non-fatal): %s", _e)
+try:
+    usage_tracking.install(app)
+except Exception as _e:
+    logger.warning("Usage tracking not enabled (non-fatal): %s", _e)
 
 # Request logging middleware
 app.add_middleware(RequestLoggingMiddleware)
@@ -1062,6 +1058,7 @@ app.include_router(gcp_actual.router, prefix="/api/gcp-actual", tags=["gcp-actua
 app.include_router(dbsql.router, prefix="/api/dbsql", tags=["dbsql"])
 app.include_router(permissions.router, prefix="/api/permissions", tags=["permissions"])
 app.include_router(settings.router, prefix="/api/settings", tags=["settings"])
+app.include_router(usage_tracking.router, prefix="/api/settings", tags=["settings"])
 app.include_router(users_groups.router, prefix="/api/users-groups", tags=["users-groups"])
 app.include_router(warehouse_health.router, prefix="/api/sql/warehouse-health", tags=["warehouse-health"])
 app.include_router(genie_cost.router, prefix="/api/genie-cost", tags=["genie-cost"])

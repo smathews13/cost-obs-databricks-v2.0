@@ -572,11 +572,11 @@ function Dashboard() {
     setTabRefreshing(true);
     setRefreshError(null);
     try {
-      await rqClient.cancelQueries();
-      // Await cache clear so server-side cache is empty before any query fires
-      await fetch("/api/cache/clear", { method: "POST" }).catch(() => {});
-      // refetchQueries bypasses enabled:false — forces all tab-gated queries to fetch too
-      await rqClient.refetchQueries({ type: "all" });
+    await rqClient.cancelQueries();
+    // Await cache clear so server-side cache is empty before any query fires
+    await fetch("/api/cache/clear", { method: "POST" }).catch(() => {});
+    // refetchQueries bypasses enabled:false — forces all tab-gated queries to fetch too
+    await rqClient.refetchQueries({ type: "all" });
     } catch (error) {
       console.error("Failed to refresh tab", error);
       setRefreshError("This tab could not be refreshed. Retry shortly.");
@@ -1270,7 +1270,7 @@ function Dashboard() {
             <span className="hidden flex-col gap-[1px] min-[1180px]:flex">
               <span className="text-[8.5px] font-semibold tracking-[.14em] text-[#E9EFED]/60">BUILT ON</span>
               <span className="text-[14px] font-semibold leading-none text-white">Databricks</span>
-            </span>
+                                    </span>
           </a>
 
           <DeploymentBadgeFromApi variant="control" />
@@ -1312,12 +1312,12 @@ function Dashboard() {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18 18 6M6 6l12 12" />
                 </svg>
               </button>
-            )}
-          </div>
+                )}
+              </div>
 
           <div className="min-w-[2px] flex-1 sm:hidden" />
 
-          {user && (
+            {user && (
             <>
               <CopyableRailBadge
                 value={accountInfo?.account_id || accountInfo?.account_name || "Databricks account"}
@@ -1337,8 +1337,8 @@ function Dashboard() {
                     icon={<Bot className="h-2.5 w-2.5 opacity-70" aria-label="Service principal" />}
                   />
                 )
-              )}
-              {warehouseStatus && (
+                )}
+                {warehouseStatus && (
                 warehouseStatus.warehouse_id ? (
                   <CopyableRailBadge
                     value={warehouseStatus.warehouse_id}
@@ -1352,8 +1352,8 @@ function Dashboard() {
                 ) : (
                   <RailBadgeTooltip text={`SQL warehouse status: ${warehouseStatus.state ?? warehouseStatus.status}.`}>
                     <span className={railStatusClass(warehouseStatus.status)}>
-                      {warehouseStatus.status === "warm" ? "Active" : warehouseStatus.status === "warming_up" ? "Starting" : "Offline"}
-                    </span>
+                    {warehouseStatus.status === "warm" ? "Active" : warehouseStatus.status === "warming_up" ? "Starting" : "Offline"}
+                  </span>
                   </RailBadgeTooltip>
                 )
               )}
@@ -1411,7 +1411,7 @@ function Dashboard() {
                 </button>
               </div>
             </>
-          )}
+            )}
         </div>
       </div>
 
@@ -1436,10 +1436,10 @@ function Dashboard() {
           <div className="flex flex-wrap items-center gap-4">
             <div className="flex min-w-0 items-center gap-2">
               <button type="button" onClick={() => setActiveTab("dbu")} title="Back to $DBU Spend" className="cursor-pointer transition-opacity hover:opacity-80">
-                <CostObsLockup />
-              </button>
-              <VersionPill />
-            </div>
+                  <CostObsLockup />
+                </button>
+                <VersionPill />
+              </div>
             <div className="w-full sm:ml-auto sm:w-auto">
               <DateRangePicker value={dateRange} onChange={setDateRange} />
             </div>

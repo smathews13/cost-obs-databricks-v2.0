@@ -510,30 +510,41 @@ def create_dbsql_router(table_name: str) -> APIRouter:
         available = False
         data_range = {}
         try:
-            if not warehouse_view_fallback():
+            use_warehouse = warehouse_view_fallback()
+            if not use_warehouse:
                 from backend.db import lakebase_query
-                rows = await asyncio.to_thread(
-                    lakebase_query, "SELECT 1 FROM daily_dbsql_source LIMIT 1", {}
-                )
-                available = True
-                if rows is not None:
-                    try:
-                        rng = await asyncio.to_thread(
-                            lakebase_query,
-                            "SELECT MIN(usage_date) AS earliest_date, MAX(usage_date) AS latest_date, "
-                            "COUNT(*) AS total_rows FROM daily_dbsql_source",
-                            {},
-                        )
-                        if rng:
-                            row = rng[0]
-                            data_range = {
-                                "earliest_date": str(row["earliest_date"]) if row.get("earliest_date") else None,
-                                "latest_date": str(row["latest_date"]) if row.get("latest_date") else None,
-                                "total_rows": int(row.get("total_rows") or 0),
-                            }
-                    except Exception as e:
-                        logger.warning("Could not get Lakebase data range for daily_dbsql_source: %s", e)
-            else:
+                try:
+                    rows = await asyncio.to_thread(
+                        lakebase_query, "SELECT 1 FROM daily_dbsql_source LIMIT 1", {}
+                    )
+                    available = True
+                    if rows is not None:
+                        try:
+                            rng = await asyncio.to_thread(
+                                lakebase_query,
+                                "SELECT MIN(usage_date) AS earliest_date, MAX(usage_date) AS latest_date, "
+                                "COUNT(*) AS total_rows FROM daily_dbsql_source",
+                                {},
+                            )
+                            if rng:
+                                row = rng[0]
+                                data_range = {
+                                    "earliest_date": str(row["earliest_date"]) if row.get("earliest_date") else None,
+                                    "latest_date": str(row["latest_date"]) if row.get("latest_date") else None,
+                                    "total_rows": int(row.get("total_rows") or 0),
+                                }
+                        except Exception as e:
+                            logger.warning("Could not get Lakebase data range for daily_dbsql_source: %s", e)
+                except Exception as e:
+                    # A missing or stale Lakebase gold table must not hide a
+                    # healthy warehouse table. This is common immediately after
+                    # deploys where Lakebase sync has not completed yet.
+                    logger.warning(
+                        "Lakebase SQL rollup unavailable; checking warehouse gold: %s",
+                        e,
+                    )
+                    use_warehouse = True
+            if use_warehouse:
                 query = sql["check_mv"].format(catalog=catalog, schema=schema)
                 results = await asyncio.to_thread(execute_query, query)
                 available = len(results) > 0

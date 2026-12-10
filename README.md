@@ -527,7 +527,7 @@ Setup steps are available in the in-app wizard under Cloud Costs → Set Up Actu
 
 ## Data collection
 
-To improve users' experience and this asset's quality, the app reports a usage event when a page is opened. This information is captured for product improvement only, not for marketing purposes, and doesn't contain PII: the email of Databricks users is hashed, and nobody else's is sent. By using this asset, you consent to this data collection. It is off by default: `app/app.yaml` and the bundle set the environment variable `DBDEMOS_TRACKER_DISABLED=1`, so a deployment from this repository sends nothing. Set it to `0` to turn it on.
+To improve users' experience and this asset's quality, the app reports a usage event when a page is opened. This information is captured for product improvement only, not for marketing purposes, and doesn't contain PII: the email of Databricks users is hashed, and nobody else's is sent. By using this asset, you consent to this data collection. It is off unless turned on: a switch in Settings > Experimental, which only people signed in with a `@databricks.com` account can see, starts off. To force it off whatever the switch says, set the environment variable `DBDEMOS_TRACKER_DISABLED=1` (e.g. in `app.yaml`).
 
 ---
 

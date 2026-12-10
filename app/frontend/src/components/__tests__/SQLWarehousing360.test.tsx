@@ -93,6 +93,18 @@ describe("SQLWarehousing360 — available=false renders dependency-blocked panel
     expect(screen.getByText(/system\.query\.history/i)).toBeInTheDocument();
     expect(screen.getByText(/settings\s*→\s*permissions/i)).toBeInTheDocument();
   });
+
+  it("reports a missing query-cost table instead of claiming permissions are absent", () => {
+    renderSQLView({
+      available: false,
+      message: "dbsql_cost_per_query MV not configured. See setup instructions.",
+      start_date: "2026-01-01",
+      end_date: "2026-01-31",
+    });
+
+    expect(screen.getByText(/query-cost table has not been built/i)).toBeVisible();
+    expect(screen.queryByText(/requires system\.query\.history access/i)).not.toBeInTheDocument();
+  });
 });
 
 // ---------------------------------------------------------------------------

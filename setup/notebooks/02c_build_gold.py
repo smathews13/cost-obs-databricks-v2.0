@@ -26,6 +26,7 @@ for _k in [
     "COST_OBS_SCHEMA",
     "DEPLOYMENT_MODE",
     "LOOKBACK_DAYS",
+    "AI_GATEWAY_USAGE_TABLE",
 ]:
     try:
         _v = dbutils.widgets.get(_k)

@@ -7,6 +7,7 @@ import yaml
 BUNDLE = Path(__file__).resolve().parents[3] / "bundle"
 FRESH = yaml.safe_load((BUNDLE / "targets" / "fresh.yml").read_text())["targets"]["fresh"]
 UPGRADE = yaml.safe_load((BUNDLE / "targets" / "upgrade.yml").read_text())["targets"]["upgrade"]
+CMEGDEMOS = yaml.safe_load((BUNDLE / "targets" / "cmegdemos.yml").read_text())["targets"]["cmegdemos"]
 
 
 def test_fresh_pins_clean_install_and_requires_customer_gold_names():
@@ -41,3 +42,26 @@ def test_customer_targets_do_not_put_variables_in_workspace_host():
     raw_upgrade = (BUNDLE / "targets" / "upgrade.yml").read_text()
     assert "${var.workspace_host}" not in raw_fresh
     assert "${var.workspace_host}" not in raw_upgrade
+
+
+def test_cmegdemos_wires_governed_unity_gateway_usage_into_app_and_setup():
+    usage_table = "cmegdemos_catalog.cost_obs_2_1.ai_gateway_usage_shared"
+    assert CMEGDEMOS["variables"]["ai_gateway_usage_table"] == usage_table
+    app_env = CMEGDEMOS["resources"]["apps"]["cost_obs_app"]["config"]["env"]
+    assert {
+        "name": "AI_GATEWAY_USAGE_TABLE",
+        "value": "${var.ai_gateway_usage_table}",
+    } in app_env
+
+    jobs = yaml.safe_load((BUNDLE / "resources" / "jobs.yml").read_text())
+    tasks = jobs["resources"]["jobs"]["cost_obs_setup"]["tasks"]
+    build_gold = next(task for task in tasks if task["task_key"] == "build_gold")
+    assert (
+        build_gold["notebook_task"]["base_parameters"]["AI_GATEWAY_USAGE_TABLE"]
+        == "${var.ai_gateway_usage_table}"
+    )
+
+    notebook = (
+        Path(__file__).resolve().parents[3] / "setup" / "notebooks" / "02c_build_gold.py"
+    ).read_text()
+    assert '"AI_GATEWAY_USAGE_TABLE"' in notebook

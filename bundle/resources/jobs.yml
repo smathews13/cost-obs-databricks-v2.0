@@ -67,6 +67,7 @@ resources:
               COST_OBS_SCHEMA: ${var.schema}
               DEPLOYMENT_MODE: ${var.deployment_mode}
               LOOKBACK_DAYS: "180"
+              AI_GATEWAY_USAGE_TABLE: ${var.ai_gateway_usage_table}
           environment_key: default
 
         - task_key: seed_genie

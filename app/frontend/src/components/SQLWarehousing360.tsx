@@ -489,7 +489,9 @@ export function SQLWarehousing360({ queryData, isLoading, topQueriesData, topQue
             : "Query-level cost attribution is not available"}
           description={queryData?.reason === "shared_scope_unsupported"
             ? (queryData.reason_detail || "The selected source publishes account totals but not SQL query and warehouse attribution.")
-            : "This tab requires system.query.history access for the app's service principal. Copy the GRANT SQL from Settings → Permissions and run it as a metastore admin, then rebuild tables from Settings → Config."}
+            : queryData?.message?.includes("not configured")
+              ? "The SQL query-cost table has not been built or cannot be detected. Rebuild tables from Settings → Config; if the rebuild reports an access error, apply the SQL shown in Settings → Permissions first."
+              : "This tab requires system.query.history access for the app's service principal. Copy the GRANT SQL from Settings → Permissions and run it as a metastore admin, then rebuild tables from Settings → Config."}
           requiredAggregates={["daily_query_stats", "sql_tool_attribution", "dbsql_cost_per_query"]}
         />
       ) : (

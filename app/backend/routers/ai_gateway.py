@@ -721,16 +721,9 @@ def get_ai_gateway_dashboard_bundle(
         gold_bundle = _gold_run()
         if gold_bundle:
             return gold_bundle
-        from backend.lakebase_read import warehouse_view_fallback
-        if not warehouse_view_fallback():
-            empty = _aggregate_gateway_rows([])
-            return {
-                "configured": True,
-                "table": tbl,
-                "start_date": start_date,
-                "end_date": end_date,
-                **empty,
-            }
+        # Lakebase-first mode can be active before daily_ai_gateway has been
+        # loaded. Fall through to the configured usage table so the traffic
+        # tabs show live data instead of a convincing-but-empty dashboard.
 
         def _make_sql(template: str) -> tuple[str, dict]:
             sql, ws_p = _apply_workspace_filter(_render_usage_sql(template, tbl), workspace_ids)

@@ -206,6 +206,44 @@ export function ResourcesSection() {
   return <SettingsResources />;
 }
 
+// ── Usage tracking (self-contained; @databricks.com accounts only) ───────────────
+interface UsageTrackingState { demo_name: string; mode: "forced-off" | "forced-on" | "switch"; enabled: boolean; updated_by: string; }
+
+/** The dbdemos-tracker switch. The server 404s it for anyone without a @databricks.com account, so it renders
+ *  nothing for a customer's users. Saves immediately: it is a deployment setting, not part of the draft. */
+function UsageTrackingRow() {
+  const toast = useToast();
+  const qc = useQueryClient();
+  const [saving, setSaving] = useState(false);
+  const { data } = useQuery<UsageTrackingState | null>({
+    queryKey: ["settings-usage-tracking"],
+    queryFn: () => fetch("/api/settings/usage-tracking").then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    staleTime: 60000,
+  });
+  if (!data) return null;
+  const locked = data.mode !== "switch";
+  const save = async (enabled: boolean) => {
+    setSaving(true);
+    try {
+      const r = await fetch("/api/settings/usage-tracking", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }) });
+      if (!r.ok) throw new Error(String(r.status));
+      qc.setQueryData(["settings-usage-tracking"], await r.json());
+      toast(enabled ? "Usage tracking on" : "Usage tracking off");
+    } catch {
+      toast("Could not save usage tracking");
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Row label={<span className="inline-flex items-center gap-2">Usage tracking <Badge>Databricks only</Badge></span>}
+      helper={locked
+        ? `Set by this deployment (DBDEMOS_TRACKER_DISABLED=${data.mode === "forced-off" ? "1" : "0"}).`
+        : "Reports one anonymous view per page opened to dbdemos-tracker, for Buildpad usage. Only @databricks.com accounts see this row."}
+      control={<Toggle checked={data.enabled} disabled={locked || saving} onChange={(v) => void save(v)} label="Report page views to dbdemos-tracker" />} />
+  );
+}
+
 // ── Experimental (admin-only) ─────────────────────────────────────────────────
 export function ExperimentalSection({ localSettings, updateSetting }: CommonProps) {
   const toast = useToast();
@@ -234,6 +272,7 @@ export function ExperimentalSection({ localSettings, updateSetting }: CommonProp
             catch { toast("Could not clear cache"); }
             finally { setClearing(false); }
           }}>{clearing ? "Clearing…" : "Clear cache"}</SecondaryButton>} />
+        <UsageTrackingRow />
       </Group>
     </div>
   );

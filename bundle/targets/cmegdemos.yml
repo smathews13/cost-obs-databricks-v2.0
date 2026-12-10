@@ -16,8 +16,9 @@ targets:
       lakebase_endpoint_name: projects/cost-obs-db-v21/branches/production/endpoints/primary
       lakebase_read_mode: on
       genie_space_id: "01f1c74dbd881472b50b041c6519fb01"
-      # The Databricks demo reports page views to dbdemos-tracker; customer deployments do not.
-      dbdemos_tracker_disabled: "0"
+      ai_gateway_usage_table: cmegdemos_catalog.cost_obs_2_1.ai_gateway_usage_shared
+      # The Databricks demo: usage tracking follows the Settings > Experimental switch (Databricks accounts only).
+      dbdemos_tracker_disabled: "switch"
     resources:
       apps:
         cost_obs_app:
@@ -37,6 +38,8 @@ targets:
                 value: ${resources.jobs.cost_obs_setup.id}
               - name: GENIE_SPACE_ID
                 value: ${var.genie_space_id}
+              - name: AI_GATEWAY_USAGE_TABLE
+                value: ${var.ai_gateway_usage_table}
       postgres_projects:
         cost_obs_db:
           project_id: ${var.lakebase_project_name}

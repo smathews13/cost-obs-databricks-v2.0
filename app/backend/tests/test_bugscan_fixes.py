@@ -1,10 +1,11 @@
+import asyncio
 import time
 from types import SimpleNamespace
 
 import pytest
 
 from backend import db
-from backend.routers import ai_gateway
+from backend.routers import ai_gateway, dbsql_base
 
 
 def test_lakebase_failure_trips_cooldown_instead_of_waiting_each_request(monkeypatch):
@@ -107,3 +108,77 @@ def test_idle_time_gold_row_without_name_falls_back_to_id(monkeypatch):
     monkeypatch.setattr(wh, "_idle_time_cache", None)
     out = asyncio.run(wh.get_warehouse_idle_time("2026-10-01", "2026-10-07", None))
     assert out["warehouses"][0]["warehouse_name"] == "Unattributed"
+
+
+def test_dbsql_status_falls_back_to_warehouse_when_lakebase_rollup_is_missing(
+    monkeypatch,
+):
+    from backend import lakebase_read
+
+    monkeypatch.setattr(lakebase_read, "warehouse_view_fallback", lambda: False)
+    monkeypatch.setattr(
+        "backend.db.lakebase_query",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            RuntimeError('relation "daily_dbsql_source" does not exist')
+        ),
+    )
+    monkeypatch.setattr(
+        dbsql_base,
+        "execute_query",
+        lambda query, *_args, **_kwargs: (
+            [{"table_name": "dbsql_cost_per_query"}]
+            if "information_schema.tables" in query
+            else [{
+                "earliest_date": "2026-11-01",
+                "latest_date": "2026-12-01",
+                "total_rows": 1,
+            }]
+        ),
+    )
+
+    router = dbsql_base.create_dbsql_router("dbsql_cost_per_query")
+    endpoint = next(route.endpoint for route in router.routes if route.path == "/status")
+    result = asyncio.run(endpoint())
+
+    assert result["mv_available"] is True
+    assert result["table"] == "dbsql_cost_per_query"
+
+
+def test_ai_gateway_uses_configured_table_when_lakebase_gold_is_empty(monkeypatch):
+    from backend import lakebase_read
+
+    monkeypatch.setenv("AI_GATEWAY_USAGE_TABLE", "system.ai_gateway.usage")
+    monkeypatch.setattr(ai_gateway, "delta_cache_get", lambda *_args: None)
+    monkeypatch.setattr(ai_gateway, "delta_cache_put", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(ai_gateway, "_render_usage_sql", lambda *_args: "SELECT 1")
+    monkeypatch.setattr(lakebase_read, "gold_read", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        ai_gateway,
+        "execute_queries_parallel",
+        lambda *_args, **_kwargs: {
+            "summary": [{
+                "total_requests": 7,
+                "success_count": 7,
+                "error_count": 0,
+            }],
+            "by_model": [],
+            "by_route": [],
+            "by_user": [],
+            "timeseries": [],
+            "billing": [],
+        },
+    )
+    monkeypatch.setattr(
+        "backend.unity_gateway.list_unity_gateway_inventory",
+        lambda: {"available": True, "model_services": [], "mcp_services": []},
+    )
+
+    result = ai_gateway.get_ai_gateway_dashboard_bundle(
+        start_date="2026-11-01",
+        end_date="2026-12-01",
+        workspace_ids=None,
+        workspace_id=None,
+    )
+
+    assert result["configured"] is True
+    assert result["summary"]["total_requests"] == 7

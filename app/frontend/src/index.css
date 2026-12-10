@@ -271,6 +271,16 @@ textarea {
   border-color: var(--rail-control-border);
 }
 
+[data-testid="account-rail"] button[aria-label="App Settings"] {
+  box-sizing: border-box;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--rail-control-border);
+  border-radius: 7px;
+  background-color: rgb(255 255 255 / 0.07);
+}
+
 .rail-status-badge {
   position: relative !important;
   box-sizing: border-box !important;
