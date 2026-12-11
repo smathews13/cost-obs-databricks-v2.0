@@ -2,11 +2,13 @@
   "name": "client",
   "private": true,
   "version": "1.0.0",
+  "packageManager": "bun@1.3.5",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
+    "typecheck": "tsc -b --pretty false",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest"

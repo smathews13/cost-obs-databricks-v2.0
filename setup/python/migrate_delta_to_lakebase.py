@@ -21,8 +21,7 @@ from datetime import datetime, timezone
 import psycopg
 
 # Reuse connection and state helpers from shared_setup_lib
-from shared_setup_lib import pg_conn, _is_step_done, _mark_step_done
-
+from shared_setup_lib import _is_step_done, _mark_step_done, pg_conn
 
 _TABLES = [
     "budget_alerts",

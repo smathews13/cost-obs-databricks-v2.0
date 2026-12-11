@@ -46,7 +46,7 @@ def test_mv_lock_falls_back_to_a_per_user_path_when_shared_file_is_unwritable(tm
 def test_optional_actuals_missing_is_skip_not_error():
     exc = Exception(
         "[TABLE_OR_VIEW_NOT_FOUND] The table or view "
-        "`cmegdemos_catalog`.`cost_obs_2_1`.`actuals_gold` cannot be found. SQLSTATE: 42P01"
+        "`example_catalog`.`cost_obs`.`actuals_gold` cannot be found. SQLSTATE: 42P01"
     )
     assert gold_refresh_status("daily_cloud_actuals", exc).startswith("skipped:")
     assert gold_refresh_status("daily_azure_actuals", exc).startswith("skipped:")

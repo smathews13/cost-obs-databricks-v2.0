@@ -221,7 +221,7 @@ export function PlatformKPIsView({ data, isLoading, isFetching, spendAnomalies, 
           <KPICard
             title="Rows Processed"
             value={formatRowCount(data.total_rows_read)}
-            subtitle="total data scanned"
+            subtitle="total rows scanned"
             isLoading={isLoading || isFetching}
             color="bg-orange-100"
             unavailableReason={queryHistUnavailable}

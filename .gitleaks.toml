@@ -1,7 +1,7 @@
 [allowlist]
   description = "Ignore false positives in compiled frontend build artifacts"
   paths = [
-    '''static/assets/.*\.js''',
+    '''app/static/assets/.*\.js''',
   ]
   regexes = [
     '''getDerivedStateFrom''',

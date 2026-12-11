@@ -349,7 +349,6 @@ def get_genie_dashboard_bundle(
     ws_clause_u = wf.build_ws_filter_clause(col="u.workspace_id", id_list=id_list)
 
     by_ws_sql = _GENIE_BY_WORKSPACE_SQL.format(ws_clause=ws_clause_u)
-    dbx_total_sql = _DATABRICKS_TOTAL_SQL.format(ws_clause=ws_clause_u)
     ts_sql = _GENIE_TIMESERIES_SQL.format(ws_clause=ws_clause_u)
 
     def _gold_sql(pg_tmpl: str) -> list[dict[str, Any]]:
@@ -383,11 +382,13 @@ def get_genie_dashboard_bundle(
         )
 
     def _q_total() -> list[dict[str, Any]]:
-        from backend.lakebase_read import PG_ACCOUNT_TOTAL, dual_read
+        from backend.lakebase_read import PG_ACCOUNT_TOTAL, dual_read, warehouse_view_fallback
         ws_pg = wf.build_ws_filter_clause(col="workspace_id", id_list=id_list)
+        # The denominator reads the same gold daily_usage_summary as the $DBU Spend total, on every path, so the
+        # "Genie % of Databricks spend" tile cannot divide by a different total than the rest of the app shows.
         return dual_read(
             "genie_account_total", PG_ACCOUNT_TOTAL, params, ws_pg,
-            fetch_delta=_fetch_delta(PG_ACCOUNT_TOTAL, dbx_total_sql),
+            fetch_delta=(lambda: _gold_sql(PG_ACCOUNT_TOTAL)) if warehouse_view_fallback() else None,
         )
 
     def _q_ts() -> list[dict[str, Any]]:

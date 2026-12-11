@@ -258,7 +258,7 @@ SELECT
   u.usage_date,
   u.workspace_id,
   SUM(u.usage_quantity * COALESCE(p.pricing.default, 0)) AS total_spend,
-  SUM(CASE WHEN u.custom_tags IS NOT NULL THEN u.usage_quantity * COALESCE(p.pricing.default, 0) ELSE 0 END) AS tagged_spend
+  SUM(CASE WHEN u.custom_tags IS NOT NULL AND size(u.custom_tags) > 0 THEN u.usage_quantity * COALESCE(p.pricing.default, 0) ELSE 0 END) AS tagged_spend
 FROM system.billing.usage u
 LEFT JOIN system.billing.list_prices p
   ON u.sku_name = p.sku_name AND u.cloud = p.cloud AND p.price_end_time IS NULL
@@ -274,7 +274,7 @@ USING (
     u.usage_date,
     u.workspace_id,
     SUM(u.usage_quantity * COALESCE(p.pricing.default, 0)) AS total_spend,
-    SUM(CASE WHEN u.custom_tags IS NOT NULL THEN u.usage_quantity * COALESCE(p.pricing.default, 0) ELSE 0 END) AS tagged_spend
+    SUM(CASE WHEN u.custom_tags IS NOT NULL AND size(u.custom_tags) > 0 THEN u.usage_quantity * COALESCE(p.pricing.default, 0) ELSE 0 END) AS tagged_spend
   FROM system.billing.usage u
   LEFT JOIN system.billing.list_prices p
     ON u.sku_name = p.sku_name AND u.cloud = p.cloud AND p.price_end_time IS NULL
@@ -511,6 +511,7 @@ EXTRA_TABLE_REFRESH = {
         "overlap_days": 0,
     },
     "daily_tag_coverage": {
+        "definition_version": 2,  # 2: an empty custom_tags map is untagged (was counted as tagged)
         "reprocess_days": 14,
         "pk": ["usage_date", "workspace_id"],
         "source_date_col": "usage_date",

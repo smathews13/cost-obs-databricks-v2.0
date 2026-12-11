@@ -1,3 +1,4 @@
+import { selectPowerUsers } from "../utils/powerUsers";
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -292,7 +293,7 @@ export default function UsersGroups({ startDate, endDate, dateRange, anonymizeUs
   const daysDiff = startDate && endDate
     ? Math.round((new Date(endDate).getTime() - new Date(startDate).getTime()) / (1000 * 60 * 60 * 24)) + 1
     : 30;
-  const powerUsers = topUsers.filter(u => (u.percentage ?? 0) >= 10);
+  const powerUsers = selectPowerUsers(topUsers, summary?.user_count);
   const powerUsersSpend = powerUsers.reduce((acc, u) => acc + (u.total_spend ?? 0), 0);
 
   // Stable anon index map: human users sorted by spend get User 1, User 2, …
@@ -408,7 +409,7 @@ export default function UsersGroups({ startDate, endDate, dateRange, anonymizeUs
           title="Power Users"
           value={powerUsers.length}
           subtitle={`${fmt(powerUsersSpend)} spend over ${daysDiff} days`}
-          infoText="Users whose spend accounts for ≥10% of total spend in the selected period. These high-impact users drive the majority of platform costs."
+          infoText="The top 10% of users ranked by spend in the selected period (at least one user)."
           onActivate={startDate && endDate ? () => setSelectedKPI({kpi: "power_user_spend", label: "Power User Daily Spend"}) : undefined}
           icon={
             <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z" /></svg>

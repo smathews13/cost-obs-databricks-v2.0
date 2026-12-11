@@ -164,3 +164,11 @@ def test_cached_bundle_gets_names_for_apps_still_shown_by_id():
     assert [a["app_name"] for a in out["apps"]["apps"]] == ["cost-obs-sports-prod", "agent-0"]
     assert out["connected_artifacts"][0]["app_name"] == "cost-obs-sports-prod"
     assert bundle["apps"]["apps"][0]["app_name"] == "sports-live"  # cached copy untouched
+
+
+def test_active_window_is_seven_calendar_days():
+    # The window ending 2026-11-01 is Oct 26 .. Nov 1 (7 days). Oct 25 is day 8 and must be inactive.
+    raw = [_row("edge-active", 10.0, date(2026, 10, 26)), _row("edge-stale", 10.0, date(2026, 10, 25))]
+    out = _process(raw, {"edge-active": [SPORTS], "edge-stale": [SPORTS]}, host_in_scope=False)
+    assert out["active_count"] == 1
+    assert out["inactive_count"] == 1

@@ -912,7 +912,7 @@ USING (
   GROUP BY usage_date, workspace_id, tag_key, tag_value
 ) AS src
 ON tgt.usage_date = src.usage_date
-  AND tgt.workspace_id = src.workspace_id
+  AND tgt.workspace_id <=> src.workspace_id
   AND tgt.tag_key = src.tag_key
   AND tgt.tag_value = src.tag_value
 WHEN MATCHED THEN UPDATE SET *
@@ -966,7 +966,7 @@ USING (
   GROUP BY u.usage_date, u.workspace_id, COALESCE(u.usage_metadata.app_id, 'Unknown'), u.sku_name
 ) AS src
 ON tgt.usage_date = src.usage_date
-  AND tgt.workspace_id = src.workspace_id
+  AND tgt.workspace_id <=> src.workspace_id
   AND tgt.app_id = src.app_id
   AND tgt.sku_name = src.sku_name
 WHEN MATCHED THEN UPDATE SET *
@@ -988,6 +988,8 @@ CLUSTER BY (table_name)
 # Step 4: Per-table incremental refresh configuration
 _TABLE_REFRESH_CONFIG: dict[str, dict] = {
     "daily_usage_summary": {
+        # 2: one full rebuild to repair days written with $0 spend (Oct 26 and Nov 13, 2026 in the CMEG build).
+        "definition_version": 2,
         "reprocess_days": 14,
         "pk": ["usage_date", "workspace_id"],
         "source_date_col": "usage_date",
@@ -1030,6 +1032,7 @@ _TABLE_REFRESH_CONFIG: dict[str, dict] = {
         "overlap_days": 0,
     },
     "daily_apps_summary": {
+        "definition_version": 2,  # same $0-spend repair as daily_usage_summary
         "reprocess_days": 14,
         "pk": ["usage_date", "workspace_id", "app_id", "sku_name"],
         "source_date_col": "usage_date",
@@ -1107,7 +1110,7 @@ USING (
   FROM usage_with_price
   GROUP BY usage_date, workspace_id
 ) AS src
-ON tgt.usage_date = src.usage_date AND tgt.workspace_id = src.workspace_id
+ON tgt.usage_date = src.usage_date AND tgt.workspace_id <=> src.workspace_id
 WHEN MATCHED THEN UPDATE SET *
 WHEN NOT MATCHED BY TARGET THEN INSERT *
 """
@@ -1159,7 +1162,7 @@ USING (
   FROM usage_with_price
   GROUP BY usage_date, workspace_id, product_category
 ) AS src
-ON tgt.usage_date = src.usage_date AND tgt.workspace_id = src.workspace_id AND tgt.product_category = src.product_category
+ON tgt.usage_date = src.usage_date AND tgt.workspace_id <=> src.workspace_id AND tgt.product_category = src.product_category
 WHEN MATCHED THEN UPDATE SET *
 WHEN NOT MATCHED BY TARGET THEN INSERT *
 """
@@ -1195,7 +1198,7 @@ USING (
   LEFT JOIN system.access.workspaces_latest ws ON uwp.workspace_id = ws.workspace_id
   GROUP BY uwp.usage_date, uwp.workspace_id, ws.workspace_name
 ) AS src
-ON tgt.usage_date = src.usage_date AND tgt.workspace_id = src.workspace_id
+ON tgt.usage_date = src.usage_date AND tgt.workspace_id <=> src.workspace_id
 WHEN MATCHED THEN UPDATE SET *
 WHEN NOT MATCHED BY TARGET THEN INSERT *
 """
@@ -1269,7 +1272,7 @@ USING (
   JOIN warehouse_totals w ON q.usage_date = w.usage_date AND q.workspace_id = w.workspace_id AND q.warehouse_id = w.warehouse_id
   LEFT JOIN sql_usage s ON q.usage_date = s.usage_date AND q.workspace_id = s.workspace_id AND q.warehouse_id = s.warehouse_id
 ) AS src
-ON tgt.usage_date = src.usage_date AND tgt.workspace_id = src.workspace_id AND tgt.warehouse_id = src.warehouse_id AND tgt.sql_product = src.sql_product
+ON tgt.usage_date = src.usage_date AND tgt.workspace_id <=> src.workspace_id AND tgt.warehouse_id = src.warehouse_id AND tgt.sql_product = src.sql_product
 WHEN MATCHED THEN UPDATE SET *
 WHEN NOT MATCHED BY TARGET THEN INSERT *
 """
@@ -1290,7 +1293,7 @@ USING (
     AND DATE(start_time) >= DATE('{reprocess_start}')
   GROUP BY DATE(start_time), workspace_id
 ) AS src
-ON tgt.usage_date = src.usage_date AND tgt.workspace_id = src.workspace_id
+ON tgt.usage_date = src.usage_date AND tgt.workspace_id <=> src.workspace_id
 WHEN MATCHED THEN UPDATE SET *
 WHEN NOT MATCHED BY TARGET THEN INSERT *
 """
@@ -1620,6 +1623,51 @@ def _dedup_delta_table(catalog: str, schema: str, table_name: str, pk_cols: list
 
 
 _DEFINITION_VERSION_PROP = "cost_obs.definition_version"
+
+
+# Days that have DBUs but $0 spend are a broken write (for example a refresh that ran while list_prices was briefly
+# empty). The MERGE only rewrites its trailing window, so such a day never healed; these tables widen the window back.
+# Every gold table that carries both total_dbus and total_spend (a table missing in this build is skipped: the check
+# query fails quietly). Nov 13, 2026 in the CMEG build had the hole in eight of them, not just the usage summary.
+_ZERO_SPEND_HEAL_TABLES = frozenset({
+    "daily_usage_summary", "daily_apps_summary", "daily_product_breakdown", "daily_workspace_breakdown",
+    "daily_sku_breakdown", "daily_tag_summary", "daily_user_spend", "daily_untagged_objects", "daily_object_spend",
+    "daily_interactive_spend", "daily_job_pipeline_spend", "daily_dbsql_source", "daily_aiml_models",
+    "daily_aiml_endpoints", "daily_aiml_agents", "daily_aiml_ml_clusters",
+})
+
+
+def earliest_zero_spend_day(day_rows: list[dict]) -> date | None:
+    """The earliest day whose rows have DBUs but (almost) no spend, or None. Pure; tested.
+
+    "Almost": under $0.01 per DBU, far below any list price. A broken day is not always exactly $0; Nov 13, 2026
+    kept $37 on one NULL-workspace row against 1.85M DBUs, so an exact-zero test missed it."""
+    bad = [
+        date.fromisoformat(str(r["usage_date"])[:10])
+        for r in day_rows
+        if float(r.get("total_dbus") or 0) > 0
+        and float(r.get("total_spend") or 0) < 0.01 * float(r.get("total_dbus") or 0)
+    ]
+    return min(bad) if bad else None
+
+
+def merge_window_start(default_start: date, heal_from: date | None) -> date:
+    """Widen the MERGE window back to the earliest broken day. Pure; tested."""
+    return min(default_start, heal_from) if heal_from else default_start
+
+
+def _earliest_zero_spend_day(catalog: str, schema: str, table_name: str, lookback_days: int) -> date | None:
+    try:
+        rows = execute_query(
+            f"SELECT usage_date, SUM(total_dbus) AS total_dbus, SUM(total_spend) AS total_spend "
+            f"FROM `{catalog}`.`{schema}`.`{table_name}` "
+            f"WHERE usage_date >= DATE_SUB(CURRENT_DATE(), {int(lookback_days)}) GROUP BY usage_date",
+            no_cache=True,
+        )
+    except Exception as e:
+        logger.debug("zero-spend check for %s skipped: %s", table_name, e)
+        return None
+    return earliest_zero_spend_day(rows or [])
 
 
 def _definition_outdated(catalog: str, schema: str, table_name: str, cfg: dict) -> bool:
@@ -1993,6 +2041,11 @@ def _create_materialized_views_impl(catalog: str | None = None, schema: str | No
                 reprocess_days = cfg.get("reprocess_days", 14)
                 overlap_days = cfg.get("overlap_days", 0)
                 reprocess_start = date.today() - _td(days=reprocess_days + overlap_days)
+                if table_name in _ZERO_SPEND_HEAL_TABLES:
+                    heal_from = _earliest_zero_spend_day(catalog, schema, table_name, lookback_days)
+                    if heal_from and heal_from < reprocess_start:
+                        logger.warning(f"{table_name}: $0-spend day {heal_from} found; widening the MERGE window back to it")
+                    reprocess_start = merge_window_start(reprocess_start, heal_from)
 
                 merge_sql_map = {
                     "daily_usage_summary": MERGE_DAILY_USAGE_SUMMARY,

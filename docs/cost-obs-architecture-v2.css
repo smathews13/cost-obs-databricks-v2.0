@@ -1,4 +1,33 @@
 /* cost-obs v2 architecture PDF — Databricks palette, local fonts only. */
+@font-face {
+  font-family: "DM Sans";
+  src: url("../app/static/fonts/dm-sans-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+}
+
+@font-face {
+  font-family: "DM Sans";
+  src: url("../app/static/fonts/dm-sans-latin-500-normal.woff2") format("woff2");
+  font-weight: 500;
+}
+
+@font-face {
+  font-family: "DM Sans";
+  src: url("../app/static/fonts/dm-sans-latin-700-normal.woff2") format("woff2");
+  font-weight: 700;
+}
+
+@font-face {
+  font-family: "DM Mono";
+  src: url("../app/static/fonts/dm-mono-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+}
+
+@font-face {
+  font-family: "DM Mono";
+  src: url("../app/static/fonts/dm-mono-latin-500-normal.woff2") format("woff2");
+  font-weight: 500;
+}
 
 @page {
   size: Letter;
@@ -6,28 +35,28 @@
 
   @top-left {
     content: "cost-obs architecture  ·  v2.1";
-    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-family: "DM Sans", sans-serif;
     font-size: 8pt;
     color: #618794;
   }
 
   @top-right {
     content: "Customer-facing design";
-    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-family: "DM Sans", sans-serif;
     font-size: 8pt;
     color: #618794;
   }
 
   @bottom-left {
     content: "Databricks Apps  ·  Lakebase serving  ·  warehouse gold refresh";
-    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-family: "DM Sans", sans-serif;
     font-size: 8pt;
     color: #618794;
   }
 
   @bottom-right {
     content: counter(page) " / " counter(pages);
-    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-family: "DM Sans", sans-serif;
     font-size: 8pt;
     color: #618794;
   }
@@ -45,7 +74,7 @@
 }
 
 html, body {
-  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-family: "DM Sans", sans-serif;
   font-size: 9.45pt;
   line-height: 1.45;
   color: var(--db-dark);
@@ -53,7 +82,7 @@ html, body {
 }
 
 h1, h2, h3, h4 {
-  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-family: "DM Sans", sans-serif;
   page-break-after: avoid;
   margin-top: 1.15em;
   margin-bottom: 0.35em;
@@ -106,7 +135,7 @@ ul, ol {
 li { margin: 0.18em 0; }
 
 code {
-  font-family: "Menlo", "Consolas", "Courier New", monospace;
+  font-family: "DM Mono", monospace;
   font-size: 8.4pt;
   background: var(--db-light);
   padding: 0.05em 0.28em;
@@ -114,7 +143,7 @@ code {
 }
 
 pre {
-  font-family: "Menlo", "Consolas", "Courier New", monospace;
+  font-family: "DM Mono", monospace;
   font-size: 7.6pt;
   line-height: 1.35;
   background: #1B3139;

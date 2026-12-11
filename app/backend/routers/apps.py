@@ -664,7 +664,8 @@ def _process_apps(
     app_workspaces = app_workspaces or {}
     billing_names = billing_names or {}
     end_dt = datetime.strptime(end_date_str, "%Y-%m-%d").date()
-    active_cutoff = end_dt - timedelta(days=ACTIVE_DAYS)
+    # The last 7 calendar days including the end date (end - 6 .. end); end - 7 counted 8 days.
+    active_cutoff = end_dt - timedelta(days=ACTIVE_DAYS - 1)
 
     active_rows: list[dict[str, Any]] = []
     inactive_rows: list[dict[str, Any]] = []

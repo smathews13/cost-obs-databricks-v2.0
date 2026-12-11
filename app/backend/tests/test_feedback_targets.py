@@ -214,11 +214,11 @@ def test_feedback_targets_timeout_keeps_fast_public_targets(monkeypatch):
         "https://github.com/example/project/issues/new",
     )
     monkeypatch.setenv("COST_OBS_FEEDBACK_EMAIL", "feedback@example.com")
-    monkeypatch.setattr(feedback, "_FEEDBACK_SETTINGS_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(feedback, "_FEEDBACK_SETTINGS_TIMEOUT_SECONDS", 0.1)
     feedback.invalidate_feedback_settings_cache()
 
     def slow_load():
-        time.sleep(0.08)
+        time.sleep(1.0)
         return None
 
     async def invoke():
@@ -229,7 +229,7 @@ def test_feedback_targets_timeout_keeps_fast_public_targets(monkeypatch):
     with patch.object(feedback, "_load_persisted_feedback_slack_url", side_effect=slow_load):
         targets, elapsed = asyncio.run(invoke())
 
-    assert elapsed < 0.06
+    assert elapsed < 0.6
     assert targets["github_issue_url"] == "https://github.com/example/project/issues/new"
     assert targets["email_href"].startswith("mailto:feedback@example.com")
     assert targets["slack"] is None

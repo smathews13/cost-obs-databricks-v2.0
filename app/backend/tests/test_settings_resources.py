@@ -80,11 +80,11 @@ def test_resource_unified_views_use_lakebase_registry_not_warehouse(monkeypatch)
 
 def test_resources_returns_other_sections_when_apps_api_times_out(monkeypatch):
     async def slow_links():
-        time.sleep(0.08)
+        time.sleep(1.0)
         return {"app_name": "too-late"}
 
-    monkeypatch.setattr(settings, "_RESOURCES_SUBSECTION_TIMEOUT_SECONDS", 0.01)
-    monkeypatch.setattr(settings, "_RESOURCES_ENDPOINT_DEADLINE_SECONDS", 1.0)
+    monkeypatch.setattr(settings, "_RESOURCES_SUBSECTION_TIMEOUT_SECONDS", 0.3)
+    monkeypatch.setattr(settings, "_RESOURCES_ENDPOINT_DEADLINE_SECONDS", 2.0)
     monkeypatch.setenv("DATABRICKS_APP_NAME", "cost-obs")
     monkeypatch.setattr(settings, "get_app_config", AsyncMock(return_value={
         "storage_location": {"catalog": "catalog", "schema": "schema"},
@@ -136,12 +136,17 @@ def test_resources_returns_other_sections_when_apps_api_times_out(monkeypatch):
 def test_resources_keeps_fast_inventory_when_one_sql_subsection_times_out(
     monkeypatch,
 ):
+    # The app imports these at startup; load them here so a cold first import
+    # does not count against the endpoint deadline when this test runs alone.
+    import backend.db  # noqa: F401
+    import backend.materialized_views  # noqa: F401
+
     def slow_sources():
-        time.sleep(0.2)
+        time.sleep(1.2)
         return [{"label": "too-late"}]
 
-    monkeypatch.setattr(settings, "_RESOURCES_SUBSECTION_TIMEOUT_SECONDS", 0.05)
-    monkeypatch.setattr(settings, "_RESOURCES_ENDPOINT_DEADLINE_SECONDS", 0.15)
+    monkeypatch.setattr(settings, "_RESOURCES_SUBSECTION_TIMEOUT_SECONDS", 0.5)
+    monkeypatch.setattr(settings, "_RESOURCES_ENDPOINT_DEADLINE_SECONDS", 0.8)
     monkeypatch.setattr(settings, "get_app_config", AsyncMock(return_value={
         "storage_location": {},
         "warehouse": None,

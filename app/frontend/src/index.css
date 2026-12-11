@@ -395,6 +395,8 @@ textarea {
   line-height: 1.15;
   max-width: 100%;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .co-kpi-card__value.text-red-600 {
   color: #dc2626 !important;

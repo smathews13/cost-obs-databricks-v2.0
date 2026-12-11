@@ -229,8 +229,9 @@ CREATE OR REPLACE TABLE `{catalog}`.`{schema}`.`daily_lakeflow_stats` CLUSTER BY
 SELECT
   DATE(period_start_time) AS usage_date,
   workspace_id,
-  COUNT(*) AS total_runs,
-  COUNT(CASE WHEN result_state = 'SUCCEEDED' THEN 1 END) AS successful_runs,
+  -- Runs, not hourly timeline slices: a run appears once per hour it spans, and in-progress slices have no result.
+  COUNT(DISTINCT CASE WHEN result_state IS NOT NULL THEN run_id END) AS total_runs,
+  COUNT(DISTINCT CASE WHEN result_state = 'SUCCEEDED' THEN run_id END) AS successful_runs,
   COALESCE(SUM((unix_timestamp(period_end_time) - unix_timestamp(period_start_time)) / 3600.0), 0) AS total_run_hours
 FROM system.lakeflow.job_run_timeline
 WHERE DATE(period_start_time) >= DATE_SUB(CURRENT_DATE(), {billing_lookback_days})
@@ -245,8 +246,8 @@ MERGE_DAILY_LAKEFLOW_STATS = _merge(
   SELECT
     DATE(period_start_time) AS usage_date,
     workspace_id,
-    COUNT(*) AS total_runs,
-    COUNT(CASE WHEN result_state = 'SUCCEEDED' THEN 1 END) AS successful_runs,
+    COUNT(DISTINCT CASE WHEN result_state IS NOT NULL THEN run_id END) AS total_runs,
+    COUNT(DISTINCT CASE WHEN result_state = 'SUCCEEDED' THEN run_id END) AS successful_runs,
     COALESCE(SUM((unix_timestamp(period_end_time) - unix_timestamp(period_start_time)) / 3600.0), 0) AS total_run_hours
   FROM system.lakeflow.job_run_timeline
   WHERE DATE(period_start_time) >= DATE('{reprocess_start}')
@@ -451,6 +452,7 @@ VIEWER_REFRESH = {
         "overlap_days": 0,
     },
     "daily_lakeflow_stats": {
+        "definition_version": 2,  # 2: distinct finished / succeeded runs (was hourly timeline slices)
         "reprocess_days": 14,
         "pk": ["usage_date", "workspace_id"],
         "source_date_col": "usage_date",
@@ -754,8 +756,8 @@ WHERE usage_date BETWEEN :start_date AND :end_date {ws_filter}
 GROUP BY usage_date ORDER BY usage_date
 """,
     "platform_kpi_trend_total_job_runs": """
-SELECT usage_date AS date, SUM(job_run_rows) AS value
-FROM `{catalog}`.`{schema}`.`daily_kpi_facts`
+SELECT usage_date AS date, SUM(total_runs) AS value
+FROM `{catalog}`.`{schema}`.`daily_lakeflow_stats`
 WHERE usage_date BETWEEN :start_date AND :end_date {ws_filter}
 GROUP BY usage_date ORDER BY usage_date
 """,

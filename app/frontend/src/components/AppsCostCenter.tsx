@@ -656,8 +656,8 @@ export function AppsCostCenter({ data: initialData, isLoading: initialLoading, h
       >
         <ul className="list-inside list-disc space-y-1">
           <li><strong>Databricks Apps</strong>: Custom web applications deployed and hosted on Databricks</li>
-          <li><strong>Active apps</strong>: Registered apps currently reported as running by Databricks</li>
-          <li><strong>Inactive apps</strong>: Registered apps not currently running; recent compute usage is used only when live status is unavailable</li>
+          <li><strong>Active apps</strong>: Apps with compute usage in the last 7 days of the selected range</li>
+          <li><strong>Inactive apps</strong>: Deployed apps with no compute usage in those 7 days</li>
           <li><strong>Historical apps</strong>: Billing entries with no matching deployed app (deleted or from other workspaces)</li>
           <li>Costs tracked per app from <code className="rounded bg-white/60 px-1">system.billing.usage</code></li>
         </ul>
@@ -705,9 +705,9 @@ export function AppsCostCenter({ data: initialData, isLoading: initialLoading, h
           }
         />
         <KPICard
-          title="Active Apps"
+          title="Avg Daily Apps"
           value={formatNumber(summary.avg_daily_apps ?? summary.app_count)}
-          subtitle={`avg. over ${summary.workspace_count} workspaces`}
+          subtitle={`apps billed per day, across ${summary.workspace_count} workspaces`}
           infoText="An app is counted as active on any day it generates compute usage. This shows the daily average — how many apps run on a typical day in the selected period. Apps that are deployed but idle (no compute) are not counted."
           onActivate={startDate && endDate ? () => setSelectedKPI({kpi: "apps_count", label: "Daily Active Apps"}) : undefined}
           icon={
@@ -748,7 +748,7 @@ export function AppsCostCenter({ data: initialData, isLoading: initialLoading, h
           <div className="rounded-lg bg-white p-6 border " style={{ borderColor: C.hairline }}>
             <h3 className="mb-4 flex items-center text-lg font-semibold text-gray-900">
               App Status Breakdown
-              <InfoTooltip text="Active = apps with compute usage in the last 7 days of the selected range (cumulative count). The Active Apps KPI card above shows the daily average — fewer apps run every single day than appear active over any 7-day window, so the two numbers will differ." />
+              <InfoTooltip text="Active = apps with compute usage in the last 7 days of the selected range (cumulative count). The Avg Daily Apps card above shows the daily average — fewer apps run every single day than appear active over any 7-day window, so the two numbers will differ." />
             </h3>
             <div className="flex flex-col items-center gap-6 md:flex-row md:items-start">
               <ResponsiveContainer width="100%" height={250} className="max-w-xs">
@@ -784,7 +784,7 @@ export function AppsCostCenter({ data: initialData, isLoading: initialLoading, h
                   <div className="h-3 w-3 rounded-full" style={{ backgroundColor: PIE_COLORS.inactive }} />
                   <div>
                     <Chip kind="historical">{formatNumber(appsData.inactive_count)} Inactive</Chip>
-                    <p className="text-xs text-gray-500">Deployed but no recent compute usage (may still be running at idle)</p>
+                    <p className="text-xs text-gray-500">Deployed but no compute usage in the last 7 days</p>
                   </div>
                 </div>
                 <div className="flex items-center gap-3">

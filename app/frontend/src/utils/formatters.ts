@@ -123,8 +123,12 @@ export function formatBytesNoDecimal(bytes: number): string {
 }
 
 export function formatRowCount(rows: number): string {
+  // Rows, not bytes: a trillions step, so 5.46e14 rows reads "546.0 T" rather than "546,001 B".
+  if (rows >= 1_000_000_000_000) {
+    return `${(rows / 1_000_000_000_000).toFixed(1)} T`;
+  }
   if (rows >= 1_000_000_000) {
-    return `${Math.round(rows / 1_000_000_000).toLocaleString('en-US')} B`;
+    return `${(rows / 1_000_000_000).toFixed(1)} B`;
   }
   if (rows >= 1_000_000) {
     return `${(rows / 1_000_000).toFixed(1)} M`;
@@ -132,7 +136,7 @@ export function formatRowCount(rows: number): string {
   if (rows >= 1_000) {
     return `${(rows / 1_000).toFixed(1)} K`;
   }
-  return rows.toFixed(1);
+  return rows.toFixed(0);
 }
 
 /**
@@ -164,11 +168,11 @@ export function formatDuration(ms: number): string {
  */
 export function formatDurationSeconds(seconds: number): string {
   const hours = seconds / 3600;
-  if (hours >= 24) return `${(hours / 24).toFixed(1)} days`;
-  if (hours >= 1) return `${hours.toFixed(1)} hours`;
+  if (hours >= 24) return `${formatNumber(hours / 24)} days`;
+  if (hours >= 1) return `${formatNumber(hours)} hours`;
   const minutes = seconds / 60;
-  if (minutes >= 1) return `${minutes.toFixed(1)} min`;
-  return `${seconds.toFixed(0)} sec`;
+  if (minutes >= 1) return `${formatNumber(minutes)} min`;
+  return `${formatNumber(seconds)} sec`;
 }
 
 /**

@@ -8,11 +8,15 @@ venv/
 *.egg-info/
 dist/
 build/
+.coverage
+coverage.xml
+htmlcov/
 
 # Node
 node_modules/
 client/node_modules/
 client/dist/
+app/frontend/coverage/
 
 # Environment
 .env

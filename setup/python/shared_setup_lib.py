@@ -23,9 +23,7 @@ from datetime import datetime, timezone
 from typing import Generator
 
 import psycopg
-import psycopg_pool
 from databricks.sdk import WorkspaceClient
-
 
 # ---------------------------------------------------------------------------
 # Connection helpers
@@ -322,8 +320,8 @@ def build_gold(*, _create_mvs=None, _sync_all=None) -> None:
     sync_all = _sync_all
     if create_mvs is None or sync_all is None:
         _ensure_app_on_sys_path()
-        from backend.materialized_views import create_materialized_views
         from backend.lakebase_sync import sync_all_aggregates
+        from backend.materialized_views import create_materialized_views
         create_mvs = create_mvs or create_materialized_views
         sync_all = sync_all or sync_all_aggregates
 
@@ -692,7 +690,7 @@ def _ensure_genie_space(w) -> str:
     if not warehouse_id:
         print("[seed_genie] Cannot create a Genie space — DATABRICKS_WAREHOUSE_ID is empty.")
         return ""
-    from genie_curation import INSTRUCTIONS, TRUSTED_ASSETS
+    from genie_curation import TRUSTED_ASSETS
     # identifiers must be sorted or the Genie API rejects the export proto
     tables = sorted(
         ({"identifier": t, "column_configs": []} for t in TRUSTED_ASSETS),
@@ -741,10 +739,10 @@ def seed_genie() -> None:
     _persist_genie_space_id(genie_space_id)
 
     from genie_curation import (
-        TRUSTED_ASSETS,
-        INSTRUCTIONS,
-        EXAMPLE_QUERIES,
         BENCHMARK_QUESTIONS,
+        EXAMPLE_QUERIES,
+        INSTRUCTIONS,
+        TRUSTED_ASSETS,
         render_manual_setup_doc,
     )
 

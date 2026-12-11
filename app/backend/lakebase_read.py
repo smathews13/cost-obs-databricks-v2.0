@@ -1379,8 +1379,8 @@ GROUP BY usage_date ORDER BY usage_date
 """
 
 PG_KPI_TREND_JOB_RUNS = """
-SELECT usage_date AS date, SUM(job_run_rows) AS value
-FROM daily_kpi_facts
+SELECT usage_date AS date, SUM(total_runs) AS value
+FROM daily_lakeflow_stats
 WHERE usage_date BETWEEN %(start_date)s AND %(end_date)s {ws_filter}
 GROUP BY usage_date ORDER BY usage_date
 """

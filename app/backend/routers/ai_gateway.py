@@ -283,13 +283,23 @@ def _apply_workspace_filter(sql: str, workspace_ids: list[str] | None, table_ali
     return sql.replace("{workspace_filter}", ""), {}
 
 
+# Gateway calls with no destination model (web search, Gmail, calendar, Slack, Genie One MCP and other tool or service
+# calls). The gold table stores them under the sentinel "__na__"; they are about half of all requests, so they are
+# labelled plainly, left out of the model count and ranked after the real models.
+NO_MODEL_LABEL = "No model (service / MCP calls)"
+
+
+def _model_label(value: Any) -> str:
+    return NO_MODEL_LABEL if value in (None, "", "__na__") else str(value)
+
+
 def _aggregate_gateway_rows(rows: list[dict]) -> dict[str, Any]:
     """Turn daily_ai_gateway grain into the dashboard's summary / model / route / user / ts views."""
     total_req = sum(int(r.get("request_count") or 0) for r in rows)
     errors = sum(int(r.get("error_count") or 0) for r in rows)
     successes = sum(int(r.get("success_count") or 0) for r in rows)
     routes = {r.get("route_name") for r in rows if r.get("route_name")}
-    models = {r.get("model_name") for r in rows if r.get("model_name")}
+    models = {_model_label(r.get("model_name")) for r in rows} - {NO_MODEL_LABEL}
     users = {r.get("client_user") for r in rows if r.get("client_user")}
     lat_w = sum(float(r.get("avg_latency_ms") or 0) * int(r.get("request_count") or 0) for r in rows)
     summary = {
@@ -311,7 +321,7 @@ def _aggregate_gateway_rows(rows: list[dict]) -> dict[str, Any]:
     ts: dict[tuple, dict] = {}
     for r in rows:
         n = int(r.get("request_count") or 0)
-        model = r.get("model_name")
+        model = _model_label(r.get("model_name"))
         route = r.get("route_name")
         user = r.get("client_user") or "(unknown)"
         day = str(r.get("usage_date"))
@@ -348,7 +358,7 @@ def _aggregate_gateway_rows(rows: list[dict]) -> dict[str, Any]:
         if "routes_used" in d and isinstance(d["routes_used"], set):
             d["routes_used"] = len(d["routes_used"])
         return d
-    model_rows = _enrich_model_costs(sorted((_fin(v) for v in by_model.values()), key=lambda x: x["request_count"], reverse=True)[:50])
+    model_rows = _enrich_model_costs(sorted((_fin(v) for v in by_model.values()), key=lambda x: (x["model_name"] == NO_MODEL_LABEL, -x["request_count"]))[:50])
     route_rows = _enrich_model_costs(sorted((_fin(v) for v in by_route.values()), key=lambda x: x["request_count"], reverse=True)[:100])
     user_rows = sorted((_fin(v) for v in by_user.values()), key=lambda x: x["request_count"], reverse=True)[:100]
     ts_rows = _annotate_costs(sorted((_fin(v) for v in ts.values()), key=lambda x: (x["usage_date"], x["model_name"])), {})

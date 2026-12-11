@@ -18,7 +18,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List
 
-
 # ---------------------------------------------------------------------------
 # Data sources — the four-table spine.
 # ---------------------------------------------------------------------------
