@@ -1,6 +1,8 @@
 # Cost Observability & Control — Deployment Guide
 
-First-time deployment from Git using Databricks Apps. Estimated time: **15–20 minutes**.
+> **Not supported for a first v2 install.** Install v2 with the Databricks Asset Bundle: see [DEPLOYMENT_V2.1.md](DEPLOYMENT_V2.1.md). Deploy from Git is supported only for pulling updates into an app the bundle installed: see [Receiving updates from Git](../README.md#receiving-updates-from-git). This guide is kept for reference.
+
+Deployment from Git using Databricks Apps. Estimated time: **15–20 minutes**.
 
 ---
 

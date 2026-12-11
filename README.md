@@ -1,6 +1,8 @@
 # **cost-obs** app for Databricks
 
-[![Deploy to Databricks](https://img.shields.io/badge/Deploy%20to-Databricks-FF3621?style=for-the-badge&logo=databricks&logoColor=white)](https://accounts.cloud.databricks.com/select-workspace?destination_url=/apps/install?repo_url=https://github.com/smathews13/cost-obs-databricks-v2.0)
+[![Update from Git](https://img.shields.io/badge/Update%20from-Git-FF3621?style=for-the-badge&logo=databricks&logoColor=white)](#receiving-updates-from-git)
+
+> **Install with the bundle first.** The first install uses the Databricks Asset Bundle in `bundle/` (see [Deployment](#deployment)). Deploy from Git is only for pulling updates into an app the bundle already installed.
 
 > **🧪 Release status: 2.1 Beta — select customers**
 > cost-obs 2.1 is in beta testing with a select group of customers. It is feature-complete and deployed to production-like workspaces, but expect fixes to land frequently. Coordinate with your Databricks account team before rolling it out broadly, and report issues through them. For the generally available release, use [cost-obs 1.x](https://github.com/smathews13/cost-obs-databricks).
@@ -96,7 +98,7 @@ If your app used `COST_OBS_WORKSPACES` or any other setting from 2.0, that's pre
 
 - **Diagnostics surface actionable next steps.** Instead of raw error details, the app maps failures to specific actions — **Grant SQL**, **Rebuild**, or **Configure** — so customers can move directly to the fix.
 
-**Deploy from Git** is the recommended deployment path. The app's first-run flow is built around an environment check, permissions check, and table creation step.
+**Install with the Databricks Asset Bundle (DAB).** The bundle creates the app, the Lakebase database, the resource bindings and the `cost_obs_setup` job, and the job applies grants and builds the tables. Deploy from Git cannot create those, so it is not supported for the first install. After the bundle install, you can use Deploy from Git to pull updates (see [Receiving updates from Git](#receiving-updates-from-git)).
 
 ---
 
@@ -108,7 +110,8 @@ If your app used `COST_OBS_WORKSPACES` or any other setting from 2.0, that's pre
 
 | Requirement | Notes |
 |---|---|
-| **Databricks workspace with Apps enabled** | Deploy from Git is available in supported workspaces with Databricks Apps enabled |
+| **Databricks workspace with Apps enabled** | Premium or above |
+| **Databricks CLI v0.240 or newer** | With a configured profile for the target workspace; used to run the bundle |
 | **Unity Catalog enabled** | Required — the app reads from UC system tables and stores app-managed tables in UC |
 | **Access to core system tables** | At minimum: `system.billing.usage` and `system.billing.list_prices` |
 | **SQL warehouse** | A warehouse must be bound to the app. The recommended path is a SQL warehouse resource bound as `sql-warehouse` so the app receives `DATABRICKS_WAREHOUSE_ID` automatically |
@@ -135,38 +138,39 @@ These are not required for the initial deployment, but they unlock additional pa
 
 ---
 
-### Step 1 — Create the app from Git
+### Step 1: Install with the bundle
 
-> **Workspace preview required:** If you do not see a **Git repository** option when creating an app, enable it first: go to **Settings → Workspace Previews**, find **"Deploy Databricks apps from Git repositories (Beta)"**, and toggle it **ON**. This is a per-workspace setting and requires workspace admin access.
+Run these from a clone of this repository. Pick the target that matches your starting point:
 
-1. In your Databricks workspace, open **Apps**
-2. Click **Create app**
-3. Select **Git repository** as the source
-4. Enter the repository URL: `https://github.com/smathews13/cost-obs-databricks`
-5. Use the `main` branch
-6. Give the app a name such as `cost-observability`
-7. Click **Create**
+| Starting point | Target |
+|---|---|
+| No earlier cost-obs install | `-t fresh` |
+| An existing 1.x app | `-t upgrade` (reuse the 1.x catalog, schema and warehouse) |
+
+```bash
+cd bundle
+databricks bundle deploy -t fresh \
+  --var="catalog=<catalog>" \
+  --var="schema=cost_obs" \
+  --var="warehouse_id=<warehouse_id>"
+databricks bundle run cost_obs_setup -t fresh
+```
+
+`bundle deploy` creates the app, the Lakebase project, the `sql-warehouse` and `lakebase` resource bindings, and the `cost_obs_setup` job. `bundle run cost_obs_setup` validates the warehouse and Lakebase, applies the Lakebase grants, builds the gold tables and copies them into Lakebase, and runs smoke checks. All bundle variables, the upgrade commands and rollback are in [docs/DEPLOYMENT_V2.1.md](docs/DEPLOYMENT_V2.1.md).
 
 ---
 
-### Step 2 — Bind the SQL warehouse resource and add SQL scope
-
-Bind a SQL warehouse resource in the Apps UI so the warehouse ID is injected automatically. This is the recommended pattern for Databricks Apps and avoids manual warehouse wiring.
+### Step 2: Add the SQL scope
 
 1. Open the app's **Settings** page (three-dot menu on the app card)
-2. In **Resources**, click **Add resource**
-3. Choose **SQL warehouse**
-4. Select the warehouse you want the app to use
-5. Set the permission to **Can use**
-6. Leave the resource key as `sql-warehouse`
-7. Under **User authorization**, click **Add scope** and add the `sql` scope
-8. Save the configuration
+2. Under **User authorization**, click **Add scope** and add the `sql` scope
+3. Save the configuration
 
 ---
 
-### Step 3 — Review environment variables
+### Step 3: Review environment variables
 
-The app keeps the initial deployment as simple as possible. For most customers, only these three variables are relevant. They are set at deploy time and are not intended to be changed inside the app UI.
+For most customers, only these three variables are relevant. They are set at deploy time and are not intended to be changed inside the app UI.
 
 > The SQL warehouse, workspace scope, and table location are configured once and held constant. If you need to change them, delete the app and recreate it.
 
@@ -200,25 +204,15 @@ Keep the first deployment minimal. Add optional cloud-cost or advanced integrati
 
 ---
 
-### Step 4 — Deploy
+### Step 4: Open the app and finish setup
 
-1. Click **Deploy**
-2. Wait for the app status to show **Running**
-3. Open the app URL
+Open the app URL. On first open, the app checks the environment and permissions. Anything the setup job could not finish, such as a system table grant that needs a metastore admin, shows up here.
 
-The deployment installs dependencies, starts the backend, and serves the frontend. Once the app is running, the first-run setup flow begins.
-
----
-
-### Step 5 — Complete first-run setup
-
-On first open, the app checks the environment, validates permissions, and creates the app-managed tables.
-
-#### 5a — Confirm readiness
+#### 4a: Confirm readiness
 
 The app shows whether the warehouse, core system tables, and optional feature dependencies are ready. If the app reports a missing dependency, remediate it before proceeding.
 
-#### 5b — Complete the Setup Wizard
+#### 4b: Complete the Setup Wizard
 
 The built-in Setup Wizard handles grants and table creation on first run. You do not need to navigate into Settings manually for initial setup.
 
@@ -232,7 +226,7 @@ If you need to re-apply grants or rebuild tables later, use **Settings → Permi
 
 ---
 
-### Step 6 — Verify the deployment
+### Step 5: Verify the deployment
 
 After setup completes, confirm:
 
@@ -242,6 +236,26 @@ After setup completes, confirm:
 - No dashboard tile is blocked by a missing warehouse or system table grant
 
 If anything is degraded, go to **Settings → Permissions** or **Settings → Config** to identify whether the issue is warehouse access, missing system table grants, missing app-managed tables, or a schema mismatch.
+
+---
+
+### Receiving updates from Git
+
+After the bundle install, you can pull new releases from this repository with Deploy from Git instead of rerunning the bundle. Updates from Git replace the app code only; when release notes say the bundle or the setup job changed, rerun `databricks bundle deploy` and `databricks bundle run cost_obs_setup` with the same target instead.
+
+One-time setup, on the app the bundle created (`cost-observability` for `-t fresh`):
+
+```bash
+databricks apps update cost-observability \
+  --git-url https://github.com/smathews13/cost-obs-databricks-v2.0 \
+  --git-provider gitHub
+```
+
+Or, in the UI, edit the app and enter the repository URL in **Configure Git repository**. The repository is public, so no Git credential is needed.
+
+To update, click the arrow next to **Deploy**, choose **Deploy using a different source**, select **From Git**, enter branch `main`, set **Source code path** to `app`, and click **Deploy**.
+
+What carries over to a Git update: the warehouse and Lakebase bindings belong to the app, so they stay. The catalog and schema the bundle set are saved to Lakebase when the app starts, and the app reads them from there when the repository's `app/app.yaml` does not set them. The Lakebase endpoint is looked up from the binding, and the setup job is found by name. Start the bundle-installed app at least once on this release before the first Git update.
 
 ---
 
@@ -261,7 +275,7 @@ Use **Settings → Permissions** to manage who can administer or view the app.
 | Billing tabs show no data | Core system table grants not applied | Run the required runtime grants from **Settings → Permissions**, then click **Re-check** |
 | Optional tabs are unavailable | Optional system tables (`system.query.history`, `system.compute.clusters`, etc.) were not granted | Grant the optional dependencies you want to enable, then re-check readiness |
 | Rebuild required or schema mismatch | App-managed tables are missing or out of sync | Rebuild from **Settings → Config** |
-| Deploy from Git option not visible | Workspace preview not enabled | Enable the Git deployment preview in **Settings → Workspace Previews** |
+| Deploy from Git option not visible when updating | Workspace preview not enabled | Enable the Git deployment preview in **Settings → Workspace Previews** |
 | Data looks stale | App-managed tables have not been refreshed recently | Refresh from **Settings → Config → Rebuild** |
 
 ---

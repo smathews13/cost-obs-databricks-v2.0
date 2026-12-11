@@ -341,6 +341,34 @@ def get_catalog_schema() -> tuple[str, str]:
     return _read_dbfs_catalog_override()
 
 
+def persist_env_catalog_schema() -> bool:
+    """Copy a deploy-time COST_OBS_CATALOG/SCHEMA into Lakebase app config.
+
+    The bundle sets these env vars, but a later Deploy from Git uses the repo's
+    app/app.yaml, which does not. Saving them at startup lets get_catalog_schema()
+    fall back to Lakebase so a Git update keeps the same storage location.
+    Returns True when a value was written. Never raises.
+    """
+    catalog = os.getenv("COST_OBS_CATALOG", "").strip()
+    schema = os.getenv("COST_OBS_SCHEMA", "").strip()
+    if not (catalog and schema):
+        return False
+    try:
+        accepted = _accepted_catalog_schema(catalog, schema)
+        if not accepted or not lakebase_available():
+            return False
+        value = {"catalog": accepted[0], "schema": accepted[1]}
+        if lb_get_config("catalog_schema") == value:
+            return False
+        lb_set_config("catalog_schema", value)
+        _lb_catalog_schema_cache.clear()
+        logger.info("Saved deploy-time catalog/schema %s.%s to Lakebase", *accepted)
+        return True
+    except Exception as e:
+        logger.debug("Could not persist env catalog/schema to Lakebase (non-fatal): %s", e)
+        return False
+
+
 def save_catalog_schema(catalog: str, schema: str) -> None:
     """Persist a catalog/schema override (written from the Setup Wizard).
 

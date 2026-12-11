@@ -706,6 +706,14 @@ def startup_tasks():
     else:
         logger.info("Setup already complete — skipping system table grants")
 
+    # Step 0c2: Keep the bundle's catalog/schema in Lakebase so a later Deploy
+    # from Git (whose app.yaml does not set them) uses the same location.
+    try:
+        from backend.db import persist_env_catalog_schema
+        persist_env_catalog_schema()
+    except Exception as e:
+        logger.warning(f"Catalog/schema persistence failed (non-fatal): {e}")
+
     # Step 0d: Restore refresh log from Delta (file is ephemeral, wiped on redeploy).
     # Must happen before setup_materialized_views() which reads the log for stale-check.
     try:
