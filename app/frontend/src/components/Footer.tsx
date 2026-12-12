@@ -1,4 +1,5 @@
 import { CostObsLockup, VersionPill } from "@/components/brand";
+import { ReportScopeNote } from "@/components/ReportScopeNote";
 import { C, FONT_MONO } from "@/theme";
 
 const TABLES = [
@@ -29,6 +30,7 @@ export function Footer() {
           <CostObsLockup variant="white" />
           <VersionPill />
         </div>
+        <ReportScopeNote className="mb-6 text-center text-xs" />
         <div className="flex justify-center gap-16 text-left">
           <div>
             <h3 className="mb-2 text-[11px] font-bold uppercase tracking-widest" style={{ color: "rgba(255,255,255,0.6)" }}>

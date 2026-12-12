@@ -19,9 +19,9 @@ operations in a worker thread, so the event loop stays free for other
 requests — mirroring the ``run_in_executor`` pattern used by the other
 routers.
 
-The router runs Genie calls as the requesting user (via
-``get_user_workspace_client``) so answers respect the caller's UC and
-Genie-space permissions.
+The router verifies the requesting user's delegated credentials so answers
+respect the caller's UC and Genie-space permissions. It rejects app-level
+workspace scopes before asking Genie to execute anything.
 """
 
 from __future__ import annotations
@@ -31,10 +31,14 @@ import os
 from datetime import timedelta
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from databricks.sdk import WorkspaceClient
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from backend.db import get_user_workspace_client, lb_get_config
+from backend.db import lb_get_config
+from backend.report_scope import conversational_scope
+from backend.route_policy import request_email as _request_email
+from backend.workspace_filter import get_configured_workspace_ids
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -78,6 +82,53 @@ def _space_id() -> str:
             ),
         )
     return sid
+
+
+def _delegated_client(request: Request) -> WorkspaceClient:
+    """Return a verified user-token client; never fall back to the app SP."""
+
+    token = (request.headers.get("x-forwarded-access-token") or "").strip()
+    forwarded_email = (request.headers.get("x-forwarded-email") or "").strip().lower()
+    host = (os.environ.get("DATABRICKS_HOST") or "").strip()
+    if not token or not forwarded_email or not host:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Ask Genie is unavailable because signed-in user delegation "
+                "could not be proven."
+            ),
+        )
+    try:
+        client = WorkspaceClient(host=host, token=token, auth_type="pat")
+        delegated_email = str(client.current_user.me().user_name or "").strip().lower()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[conversational] delegated identity verification failed: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Ask Genie is unavailable because signed-in user delegation "
+                "could not be verified."
+            ),
+        ) from exc
+    if not delegated_email or delegated_email != forwarded_email:
+        raise HTTPException(
+            status_code=401,
+            detail="Forwarded identity does not match the delegated Genie caller.",
+        )
+    return client
+
+
+def _require_supported_workspace_scope() -> None:
+    # Genie can execute SQL before returning it to the app. A prompt or a
+    # check of the returned SQL cannot enforce the app's workspace boundary.
+    if get_configured_workspace_ids():
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Ask Genie is disabled for workspace-scoped deployments because it "
+                "cannot enforce the app's workspace scope. Genie cost reporting is still available."
+            ),
+        )
 
 
 def _as_dict(obj: Any) -> dict[str, Any]:
@@ -190,7 +241,7 @@ def _build_response(w: Any, space_id: str, conv_id: str, msg_id: str, message: A
 
 
 @router.get("/status")
-def get_status() -> dict[str, Any]:
+def get_status(request: Request) -> dict[str, Any]:
     """Report whether the conversational surface can serve requests."""
     space_id = configured_space_id()
     if not space_id:
@@ -200,20 +251,30 @@ def get_status() -> dict[str, Any]:
         }
 
     try:
-        w = get_user_workspace_client()
+        _require_supported_workspace_scope()
+        w = _delegated_client(request)
         space = w.genie.get_space(space_id)
         title = getattr(space, "title", None) or _as_dict(space).get("title")
-        return {"configured": True, "space_id": space_id, "title": title}
+        return {
+            "configured": True,
+            "space_id": space_id,
+            "title": title,
+            "delegated": True,
+            "scope": conversational_scope(_request_email(request)),
+        }
+    except HTTPException as exc:
+        return {"configured": False, "reason": str(exc.detail)}
     except Exception as exc:  # noqa: BLE001 — surface reason to UI
         logger.warning("[conversational] Genie space probe failed: %s", exc)
-        return {"configured": False, "reason": str(exc)}
+        return {"configured": False, "reason": "The delegated user cannot access Ask Genie."}
 
 
 @router.post("/message")
-def start_conversation(req: MessageRequest) -> dict[str, Any]:
+def start_conversation(req: MessageRequest, request: Request) -> dict[str, Any]:
     """Open a new Genie conversation with the user's first message."""
     space_id = _space_id()
-    w = get_user_workspace_client()
+    _require_supported_workspace_scope()
+    w = _delegated_client(request)
     try:
         msg = w.genie.start_conversation_and_wait(space_id, req.message, timeout=_WAIT)
     except HTTPException:
@@ -226,18 +287,21 @@ def start_conversation(req: MessageRequest) -> dict[str, Any]:
     msg_id = str(getattr(msg, "message_id", None) or getattr(msg, "id", None) or _as_dict(msg).get("message_id") or "")
     if not conv_id or not msg_id:
         raise HTTPException(status_code=502, detail="Genie did not return conversation/message IDs")
+    response = _build_response(w, space_id, conv_id, msg_id, msg)
     return {
         "conversation_id": conv_id,
         "message_id": msg_id,
-        "response": _build_response(w, space_id, conv_id, msg_id, msg),
+        "response": response,
+        "scope": conversational_scope(_request_email(request)),
     }
 
 
 @router.post("/reply")
-def reply_to_conversation(req: ReplyRequest) -> dict[str, Any]:
+def reply_to_conversation(req: ReplyRequest, request: Request) -> dict[str, Any]:
     """Send a follow-up message to an existing Genie conversation."""
     space_id = _space_id()
-    w = get_user_workspace_client()
+    _require_supported_workspace_scope()
+    w = _delegated_client(request)
     try:
         msg = w.genie.create_message_and_wait(
             space_id, req.conversation_id, req.message, timeout=_WAIT
@@ -251,8 +315,10 @@ def reply_to_conversation(req: ReplyRequest) -> dict[str, Any]:
     msg_id = str(getattr(msg, "message_id", None) or getattr(msg, "id", None) or _as_dict(msg).get("message_id") or "")
     if not msg_id:
         raise HTTPException(status_code=502, detail="Genie did not return a message ID")
+    response = _build_response(w, space_id, req.conversation_id, msg_id, msg)
     return {
         "conversation_id": req.conversation_id,
         "message_id": msg_id,
-        "response": _build_response(w, space_id, req.conversation_id, msg_id, msg),
+        "response": response,
+        "scope": conversational_scope(_request_email(request)),
     }

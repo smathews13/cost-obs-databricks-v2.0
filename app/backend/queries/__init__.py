@@ -1,5 +1,7 @@
 """SQL query templates for billing data."""
 
+from backend.queries.pricing import apply_temporal_list_price_joins
+
 # Account info query
 ACCOUNT_INFO = """
 SELECT DISTINCT
@@ -719,81 +721,13 @@ cluster_usage AS (
     u.usage_metadata.cluster_id AS cluster_id,
     u.sku_name,
     u.usage_quantity,
-    -- Estimate runtime hours from DBUs (rough approximation: 1 DBU ~ 1 hour for standard clusters)
-    u.usage_quantity AS estimated_dbu_hours
+    -- Billed usage quantity is DBUs, not VM node-hours.
+    u.usage_quantity AS total_dbus
   FROM system.billing.usage u
   WHERE u.usage_date BETWEEN :start_date AND :end_date
     AND u.usage_quantity > 0
     AND u.usage_metadata.cluster_id IS NOT NULL
     AND u.billing_origin_product NOT IN ('SQL', 'DLT')
-),
--- EC2 pricing estimates (US East, On-Demand, approximate)
-instance_pricing AS (
-  SELECT * FROM (VALUES
-    ('i3.xlarge', 0.312),
-    ('i3.2xlarge', 0.624),
-    ('i3.4xlarge', 1.248),
-    ('i3.8xlarge', 2.496),
-    ('i3.16xlarge', 4.992),
-    ('i3en.xlarge', 0.452),
-    ('i3en.2xlarge', 0.904),
-    ('i3en.3xlarge', 1.356),
-    ('i3en.6xlarge', 2.712),
-    ('i3en.12xlarge', 5.424),
-    ('m5.xlarge', 0.192),
-    ('m5.2xlarge', 0.384),
-    ('m5.4xlarge', 0.768),
-    ('m5.8xlarge', 1.536),
-    ('m5.12xlarge', 2.304),
-    ('m5.16xlarge', 3.072),
-    ('m5.24xlarge', 4.608),
-    ('m5d.xlarge', 0.226),
-    ('m5d.2xlarge', 0.452),
-    ('m5d.4xlarge', 0.904),
-    ('m5d.8xlarge', 1.808),
-    ('m5d.12xlarge', 2.712),
-    ('m5d.16xlarge', 3.616),
-    ('m5d.24xlarge', 5.424),
-    ('m5n.xlarge', 0.238),
-    ('m5n.2xlarge', 0.476),
-    ('m5n.4xlarge', 0.952),
-    ('m5n.8xlarge', 1.904),
-    ('m5dn.xlarge', 0.272),
-    ('m5dn.2xlarge', 0.544),
-    ('m5dn.4xlarge', 1.088),
-    ('m6i.xlarge', 0.192),
-    ('m6i.2xlarge', 0.384),
-    ('m6i.4xlarge', 0.768),
-    ('m6i.8xlarge', 1.536),
-    ('r5.xlarge', 0.252),
-    ('r5.2xlarge', 0.504),
-    ('r5.4xlarge', 1.008),
-    ('r5.8xlarge', 2.016),
-    ('r5.12xlarge', 3.024),
-    ('r5d.xlarge', 0.288),
-    ('r5d.2xlarge', 0.576),
-    ('r5d.4xlarge', 1.152),
-    ('c5.xlarge', 0.17),
-    ('c5.2xlarge', 0.34),
-    ('c5.4xlarge', 0.68),
-    ('c5.9xlarge', 1.53),
-    ('c5d.xlarge', 0.192),
-    ('c5d.2xlarge', 0.384),
-    ('c5d.4xlarge', 0.768),
-    ('p3.2xlarge', 3.06),
-    ('p3.8xlarge', 12.24),
-    ('p3.16xlarge', 24.48),
-    ('g4dn.xlarge', 0.526),
-    ('g4dn.2xlarge', 0.752),
-    ('g4dn.4xlarge', 1.204),
-    ('g4dn.8xlarge', 2.176),
-    ('g4dn.12xlarge', 3.912),
-    ('g5.xlarge', 1.006),
-    ('g5.2xlarge', 1.212),
-    ('g5.4xlarge', 1.624),
-    ('g5.8xlarge', 2.448),
-    ('g5.12xlarge', 5.672)
-  ) AS t(instance_type, hourly_cost)
 ),
 usage_with_cluster AS (
   SELECT
@@ -805,13 +739,9 @@ usage_with_cluster AS (
     ci.worker_instance_type,
     ci.cluster_source,
     ci.state,
-    cu.estimated_dbu_hours,
-    COALESCE(dp.hourly_cost, 0.50) AS driver_hourly_cost,
-    COALESCE(wp.hourly_cost, 0.50) AS worker_hourly_cost
+    cu.total_dbus
   FROM cluster_usage cu
   LEFT JOIN cluster_info ci ON cu.cluster_id = ci.cluster_id
-  LEFT JOIN instance_pricing dp ON ci.driver_instance_type = dp.instance_type
-  LEFT JOIN instance_pricing wp ON ci.worker_instance_type = wp.instance_type
 )
 SELECT
   cluster_id,
@@ -821,13 +751,12 @@ SELECT
   cluster_source,
   MAX(workspace_id) as workspace_id,
   MAX(state) as state,
-  SUM(estimated_dbu_hours) as total_dbu_hours,
-  -- Estimate: assume average 2 workers, runtime ~ DBU hours / 2
-  SUM(estimated_dbu_hours * (driver_hourly_cost + worker_hourly_cost * 2) / 2) as estimated_aws_cost,
+  SUM(total_dbus) as total_dbus,
+  CAST(NULL AS DOUBLE) as cloud_vm_cost_unavailable,
   COUNT(DISTINCT usage_date) as days_active
 FROM usage_with_cluster
 GROUP BY cluster_id, cluster_name, driver_instance_type, worker_instance_type, cluster_source
-ORDER BY estimated_aws_cost DESC
+ORDER BY total_dbus DESC
 LIMIT 100
 """
 
@@ -844,7 +773,7 @@ cluster_usage AS (
   SELECT
     u.usage_date,
     u.usage_metadata.cluster_id AS cluster_id,
-    u.usage_quantity AS estimated_dbu_hours
+    u.usage_quantity AS total_dbus
   FROM system.billing.usage u
   WHERE u.usage_date BETWEEN :start_date AND :end_date
     AND u.usage_quantity > 0
@@ -858,17 +787,17 @@ usage_with_types AS (
       REGEXP_EXTRACT(ci.worker_instance_type, '^([a-z0-9]+)\\.', 1),
       'unknown'
     ) as instance_family,
-    cu.estimated_dbu_hours
+    cu.total_dbus
   FROM cluster_usage cu
   LEFT JOIN cluster_info ci ON cu.cluster_id = ci.cluster_id
 )
 SELECT
   instance_family,
-  SUM(estimated_dbu_hours) as total_dbu_hours,
+  SUM(total_dbus) as total_dbus,
   COUNT(DISTINCT usage_date) as days_active
 FROM usage_with_types
 GROUP BY instance_family
-ORDER BY total_dbu_hours DESC
+ORDER BY total_dbus DESC
 """
 
 # AWS cost timeseries query (daily rolling aggregate)
@@ -884,44 +813,26 @@ cluster_usage AS (
   SELECT
     u.usage_date,
     u.usage_metadata.cluster_id AS cluster_id,
-    u.usage_quantity AS estimated_dbu_hours
+    u.usage_quantity AS total_dbus
   FROM system.billing.usage u
   WHERE u.usage_date BETWEEN :start_date AND :end_date
     AND u.usage_quantity > 0
     AND u.usage_metadata.cluster_id IS NOT NULL
     AND u.billing_origin_product NOT IN ('SQL', 'DLT')
 ),
-instance_pricing AS (
-  SELECT * FROM (VALUES
-    ('i3.xlarge', 0.312), ('i3.2xlarge', 0.624), ('i3.4xlarge', 1.248), ('i3.8xlarge', 2.496),
-    ('i3en.xlarge', 0.452), ('i3en.2xlarge', 0.904), ('i3en.6xlarge', 2.712),
-    ('m5.xlarge', 0.192), ('m5.2xlarge', 0.384), ('m5.4xlarge', 0.768), ('m5.8xlarge', 1.536),
-    ('m5d.xlarge', 0.226), ('m5d.2xlarge', 0.452), ('m5d.4xlarge', 0.904),
-    ('m6i.xlarge', 0.192), ('m6i.2xlarge', 0.384), ('m6i.4xlarge', 0.768),
-    ('r5.xlarge', 0.252), ('r5.2xlarge', 0.504), ('r5.4xlarge', 1.008),
-    ('r5d.xlarge', 0.288), ('r5d.2xlarge', 0.576), ('r5d.4xlarge', 1.152),
-    ('c5.xlarge', 0.17), ('c5.2xlarge', 0.34), ('c5.4xlarge', 0.68),
-    ('c5d.xlarge', 0.192), ('c5d.2xlarge', 0.384), ('c5d.4xlarge', 0.768),
-    ('g4dn.xlarge', 0.526), ('g4dn.2xlarge', 0.752), ('g4dn.4xlarge', 1.204),
-    ('g5.xlarge', 1.006), ('g5.2xlarge', 1.212), ('g5.4xlarge', 1.624)
-  ) AS t(instance_type, hourly_cost)
-),
 usage_with_cluster AS (
   SELECT
     cu.usage_date,
-    cu.estimated_dbu_hours,
-    COALESCE(dp.hourly_cost, 0.50) AS driver_hourly_cost,
-    COALESCE(wp.hourly_cost, 0.50) AS worker_hourly_cost,
+    cu.total_dbus,
     COALESCE(REGEXP_EXTRACT(ci.worker_instance_type, '^([a-z0-9]+)\\.', 1), 'unknown') AS instance_family
   FROM cluster_usage cu
   LEFT JOIN cluster_info ci ON cu.cluster_id = ci.cluster_id
-  LEFT JOIN instance_pricing dp ON ci.driver_instance_type = dp.instance_type
-  LEFT JOIN instance_pricing wp ON ci.worker_instance_type = wp.instance_type
 )
 SELECT
   usage_date,
   instance_family,
-  SUM(estimated_dbu_hours * (driver_hourly_cost + worker_hourly_cost * 2) / 2) as estimated_aws_cost
+  SUM(total_dbus) as total_dbus,
+  CAST(NULL AS DOUBLE) as cloud_vm_cost_unavailable
 FROM usage_with_cluster
 GROUP BY usage_date, instance_family
 ORDER BY usage_date
@@ -1160,8 +1071,13 @@ WITH usage_filtered AS (
     u.workspace_id,
     u.usage_metadata.cluster_id AS cluster_id,
     u.cloud,
-    u.usage_quantity            AS estimated_dbu_hours
+    u.usage_quantity AS total_dbus,
+    u.usage_quantity * COALESCE(p.pricing.default, 0) AS total_spend
   FROM system.billing.usage u
+  LEFT JOIN system.billing.list_prices p
+    ON u.sku_name = p.sku_name
+    AND u.cloud = p.cloud
+    AND p.price_end_time IS NULL
   WHERE u.usage_date BETWEEN :start_date AND :end_date
     AND u.usage_quantity > 0
     AND u.usage_metadata.cluster_id IS NOT NULL
@@ -1190,14 +1106,15 @@ SELECT
   MAX(uf.workspace_id)         AS workspace_id,
   MAX(wsl.workspace_name)      AS workspace_name,
   MAX(uf.cloud)                AS cloud,
-  SUM(uf.estimated_dbu_hours)  AS total_dbu_hours,
+  SUM(uf.total_dbus)            AS total_dbus,
+  SUM(uf.total_spend)           AS total_spend,
   COUNT(DISTINCT uf.usage_date) AS days_active
 FROM usage_filtered uf
 LEFT JOIN cluster_info ci ON uf.cluster_id = ci.cluster_id
 LEFT JOIN system.access.workspaces_latest wsl
   ON CAST(uf.workspace_id AS BIGINT) = CAST(wsl.workspace_id AS BIGINT)
 GROUP BY uf.cluster_id
-ORDER BY total_dbu_hours DESC
+ORDER BY total_spend DESC
 LIMIT 100
 """
 
@@ -1209,8 +1126,13 @@ INFRA_COST_TIMESERIES = """
 SELECT
   u.usage_date,
   MAX(u.cloud) as cloud,
-  SUM(u.usage_quantity) as total_dbu_hours
+  SUM(u.usage_quantity) as total_dbus,
+  SUM(u.usage_quantity * COALESCE(p.pricing.default, 0)) as total_spend
 FROM system.billing.usage u
+LEFT JOIN system.billing.list_prices p
+  ON u.sku_name = p.sku_name
+  AND u.cloud = p.cloud
+  AND p.price_end_time IS NULL
 WHERE u.usage_date BETWEEN :start_date AND :end_date
   AND u.usage_quantity > 0
   AND u.usage_metadata.cluster_id IS NOT NULL
@@ -1218,6 +1140,11 @@ WHERE u.usage_date BETWEEN :start_date AND :end_date
 GROUP BY u.usage_date
 ORDER BY u.usage_date
 """
+
+# Legacy AWS endpoints now use the same truthful DBU/list-price contract. Billed
+# usage quantity is not a VM runtime and must never be multiplied by node rates.
+AWS_COST_ESTIMATE = INFRA_COST_ESTIMATE
+AWS_COST_TIMESERIES = INFRA_COST_TIMESERIES
 
 # Fast Platform KPIs - single scan of billing.usage + separate lakeflow query
 PLATFORM_KPIS_FAST = """
@@ -1360,3 +1287,9 @@ WHERE period_start_time >= :start_date
   AND period_start_time < DATE_ADD(CAST(:end_date AS DATE), 1)
   AND period_end_time IS NOT NULL
 """
+
+# Live warehouse fallbacks cover historical ranges too. Render every legacy
+# current-price join through the same effective-date contract as gold builds.
+for _query_name, _query_value in tuple(globals().items()):
+    if isinstance(_query_value, str) and "system.billing.list_prices" in _query_value:
+        globals()[_query_name] = apply_temporal_list_price_joins(_query_value)

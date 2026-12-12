@@ -172,13 +172,13 @@ export function SettingsExperimental({ localSettings, updateSetting, saveStatus 
             )}
           </div>
 
-          {/* Anonymize Users */}
+          {/* Governed response masking */}
           <div className="rounded-lg border border-gray-200 bg-white p-4 space-y-3">
             <div className="flex items-center gap-2">
               <svg className="h-4 w-4 text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
               </svg>
-              <span className="text-sm font-medium text-gray-900">Anonymize Users</span>
+              <span className="text-sm font-medium text-gray-900">Response Masking</span>
               <div className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 border border-amber-200">
                 <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z" />
@@ -188,21 +188,41 @@ export function SettingsExperimental({ localSettings, updateSetting, saveStatus 
             </div>
             <div className="flex items-center justify-between rounded-lg border border-gray-100 bg-gray-50 px-3 py-2.5">
               <div>
-                <p className="text-xs font-medium text-gray-800">Enable anonymization</p>
+                <p className="text-xs font-medium text-gray-800">Mask identities</p>
                 <p className="text-xs text-gray-500 mt-0.5">
-                  Replace human user emails with generic labels (User 1, User 2, …) throughout the Users tab. Service principals are not affected.
+                  Mask user, owner, requester, and service-principal identities in every API response.
                 </p>
               </div>
               <button
                 role="switch"
-                aria-checked={localSettings.anonymizeUsers}
-                onClick={() => updateSetting("anonymizeUsers", !localSettings.anonymizeUsers)}
+                aria-checked={localSettings.maskIdentities}
+                onClick={() => updateSetting("maskIdentities", !localSettings.maskIdentities)}
                 className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus:outline-none ${
-                  localSettings.anonymizeUsers ? "bg-green-500" : "bg-gray-200"
+                  localSettings.maskIdentities ? "bg-green-500" : "bg-gray-200"
                 }`}
               >
                 <span className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow transform transition-transform ${
-                  localSettings.anonymizeUsers ? "translate-x-4" : "translate-x-0"
+                  localSettings.maskIdentities ? "translate-x-4" : "translate-x-0"
+                }`} />
+              </button>
+            </div>
+            <div className="flex items-center justify-between rounded-lg border border-gray-100 bg-gray-50 px-3 py-2.5">
+              <div>
+                <p className="text-xs font-medium text-gray-800">Mask query text</p>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Replace SQL and statement text in every API response while preserving metrics and metadata.
+                </p>
+              </div>
+              <button
+                role="switch"
+                aria-checked={localSettings.maskQueryText}
+                onClick={() => updateSetting("maskQueryText", !localSettings.maskQueryText)}
+                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus:outline-none ${
+                  localSettings.maskQueryText ? "bg-green-500" : "bg-gray-200"
+                }`}
+              >
+                <span className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow transform transition-transform ${
+                  localSettings.maskQueryText ? "translate-x-4" : "translate-x-0"
                 }`} />
               </button>
             </div>

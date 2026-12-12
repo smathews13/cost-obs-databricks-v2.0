@@ -28,15 +28,15 @@ def _role(email):
     return asyncio.run(user._get_user_role(email))
 
 
-def test_unreadable_permissions_leave_only_the_app_creator_as_admin(monkeypatch):
+def test_unreadable_permissions_grant_no_admin_role(monkeypatch):
     _delta_raises(monkeypatch, "PERMISSION_DENIED: no SELECT on app_user_permissions")
     assert _role("viewer@example.com") == "consumer"
-    assert _role("Creator@example.com") == "admin"
+    assert _role("Creator@example.com") == "consumer"
 
 
-def test_a_permissions_table_that_does_not_exist_yet_means_fresh_install(monkeypatch):
+def test_a_permissions_table_that_does_not_exist_yet_fails_closed(monkeypatch):
     _delta_raises(monkeypatch, "[TABLE_OR_VIEW_NOT_FOUND] app_user_permissions")
-    assert _role("anyone@example.com") == "admin"
+    assert _role("anyone@example.com") == "consumer"
 
 
 def test_settings_admin_check_follows_the_same_rule(monkeypatch):
@@ -44,8 +44,8 @@ def test_settings_admin_check_follows_the_same_rule(monkeypatch):
     perms = settings._load_user_permissions()
     assert perms.get("unavailable") is True
     assert settings._is_admin_email("viewer@example.com", perms) is False
-    assert settings._is_admin_email("creator@example.com", perms) is True
-    assert settings._is_admin_email("anyone@example.com", {"admins": [], "consumers": []}) is True
+    assert settings._is_admin_email("creator@example.com", perms) is False
+    assert settings._is_admin_email("anyone@example.com", {"admins": [], "consumers": []}) is False
 
 
 def test_first_admin_route_never_overwrites_admins_it_could_not_read(monkeypatch):
@@ -62,6 +62,5 @@ def test_first_admin_route_never_overwrites_admins_it_could_not_read(monkeypatch
     res = TestClient(app).post(
         "/api/setup/bootstrap-admin", headers={"X-Forwarded-Email": "creator@example.com"}
     )
-    assert res.status_code == 200
-    assert res.json()["status"] == "error"
+    assert res.status_code == 403
     assert saved == []

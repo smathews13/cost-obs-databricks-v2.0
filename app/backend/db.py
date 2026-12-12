@@ -9,7 +9,7 @@ import threading
 import time
 from concurrent.futures import as_completed
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from typing import Any, Callable, Generator
 
 from cachetools import TTLCache
@@ -569,10 +569,20 @@ def _clean_mv_sources(sources: object) -> list[dict]:
         if not _valid_mv_source(s):
             continue
         entry = {"label": s["label"].strip(), "catalog": s["catalog"].strip(), "schema": s["schema"].strip()}
-        if isinstance(s.get("tables"), list):
-            picked = [str(t).strip() for t in s["tables"] if str(t).strip()]
-            if picked:
-                entry["tables"] = picked
+        tables = s.get("tables")
+        if tables is not None:
+            if isinstance(tables, str):
+                try:
+                    tables = json.loads(tables)
+                except (TypeError, ValueError):
+                    tables = None
+            if not isinstance(tables, list) or any(
+                not isinstance(table, str) or not table.strip() for table in tables
+            ):
+                logger.warning("Skipping shared source with an invalid explicit table selection")
+                continue
+            if tables:
+                entry["tables"] = list(dict.fromkeys(table.strip() for table in tables))
         if s.get("cloud"):
             entry["cloud"] = str(s["cloud"]).strip().lower()
         if s.get("added_at"):
@@ -1060,15 +1070,24 @@ def bundle_cache_key(endpoint: str, start_date: str, end_date: str, workspace_id
     Includes the active source-label selection so the data-source filter actually
     changes the cached result — without it, every filter selection hashed to the
     same key and the cached combined (all-sources) bundle was served regardless.
-    With no explicit workspace_ids the saved pool scopes the query, so it is part
-    of the key too.
+    The saved pool bounds even explicit selections, so both belong in the key.
     """
     from backend.workspace_filter import pool_cache_tag
-    ws_part = ",".join(sorted(workspace_ids)) if workspace_ids else f"pool:{pool_cache_tag()}"
+    ws_part = f"pool:{pool_cache_tag()}:selection:{','.join(sorted(workspace_ids or []))}"
     labels = sorted(str(x) for x in _source_labels.get() if str(x).strip())
     src_part = ",".join(labels)
-    raw = f"{endpoint}:{start_date}:{end_date}:{ws_part}:{src_part}"
+    raw = f"dashboard-scope-v2:{endpoint}:{start_date}:{end_date}:{ws_part}:{src_part}"
     return hashlib.md5(raw.encode()).hexdigest()
+
+
+def capture_dashboard_scope() -> Context:
+    """Keep worker queries scoped to their cache key without delegating credentials."""
+    from backend.workspace_filter import _request_policy
+
+    ctx = Context()
+    ctx.run(_source_labels.set, list(_source_labels.get()))
+    ctx.run(_request_policy.set, _request_policy.get())
+    return ctx
 
 
 # L1 in-process cache in front of the Delta SQL cache — avoids a warehouse
@@ -1609,6 +1628,12 @@ def get_connection() -> Generator[Any, None, None]:
         conn.close()
 
 
+def _temporal_prices(query: str) -> str:
+    from backend.queries.pricing import apply_temporal_list_price_joins
+
+    return apply_temporal_list_price_joins(query)
+
+
 def execute_write(query: str, params: dict[str, Any] | None = None) -> int:
     """Execute a write operation (INSERT/UPDATE/DELETE) and return affected rows.
 
@@ -1616,6 +1641,9 @@ def execute_write(query: str, params: dict[str, Any] | None = None) -> int:
     Delta tables auto-commit every DML statement; explicit commit() is not needed
     and may raise NotSupportedError on some connector versions.
     """
+    # P0-01: every warehouse query prices usage at the list price in effect
+    # when it happened, never only the current price row.
+    query = _temporal_prices(query)
     start_time = time.time()
 
     def _run(force_sp: bool = False) -> int:
@@ -1661,6 +1689,9 @@ def execute_query(query: str, params: dict[str, Any] | None = None, *, cache_tag
         cache_tag: Optional tag for pattern-based cache invalidation (e.g. "use_case").
         no_cache: If True, skip cache read/write entirely (use for security-sensitive queries).
     """
+    # P0-01: every warehouse query prices usage at the list price in effect
+    # when it happened, never only the current price row.
+    query = _temporal_prices(query)
     start_time = time.time()
 
     # Check cache first (TTLCache handles expiration automatically)
@@ -2048,8 +2079,8 @@ def lakebase_healthy() -> bool:
 # On read, they fall back to DBFS if Lakebase is unavailable (pre-setup pods).
 # On write, they write to both so a rollback to V1 doesn't lose state.
 
-def lb_get_config(key: str) -> dict | str | None:
-    """Read a config value from app_config. Returns parsed JSON value or None."""
+def lb_get_config(key: str, *, raise_on_error: bool = False) -> dict | str | None:
+    """Read app_config; strict callers can distinguish an outage from an absent key."""
     try:
         with get_pg_conn() as conn:
             with conn.cursor() as cur:
@@ -2059,8 +2090,26 @@ def lb_get_config(key: str) -> dict | str | None:
             val = row[0]
             return val.obj if hasattr(val, "obj") else val
     except Exception as e:
+        if raise_on_error:
+            raise
         logger.debug("lb_get_config(%s) failed (non-fatal): %s", key, e)
     return None
+
+
+def lb_set_config_strict(key: str, value: dict | str | list | None) -> None:
+    """Upsert a config value into app_config and raise if it was not stored."""
+    with get_pg_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO app_config (key, value, updated_at)
+                VALUES (%s, %s, now())
+                ON CONFLICT (key) DO UPDATE
+                  SET value = EXCLUDED.value,
+                      updated_at = EXCLUDED.updated_at
+                """,
+                (key, psycopg.types.json.Jsonb(value)),
+            )
 
 
 def lb_set_config(key: str, value: dict | str | list | None) -> None:
@@ -2080,6 +2129,26 @@ def lb_set_config(key: str, value: dict | str | list | None) -> None:
                 )
     except Exception as e:
         logger.debug("lb_set_config(%s) failed (non-fatal): %s", key, e)
+
+
+def lb_patch_config(key: str, initial: dict, patch: dict) -> dict:
+    """Atomically update an object config without replacing concurrent settings edits."""
+    with get_pg_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO app_config (key, value, updated_at)
+                VALUES (%s, %s, now())
+                ON CONFLICT (key) DO UPDATE
+                  SET value = app_config.value || %s, updated_at = now()
+                RETURNING value
+                """,
+                (key, psycopg.types.json.Jsonb(initial), psycopg.types.json.Jsonb(patch)),
+            )
+            result = cur.fetchone()
+            if not result or not isinstance(result[0], dict):
+                raise RuntimeError(f"Could not verify stored {key} settings")
+            return result[0]
 
 
 def lb_read_setup_complete() -> bool:
@@ -2107,7 +2176,8 @@ def lb_write_setup_complete() -> None:
                     VALUES ('setup_complete', %s, %s)
                     ON CONFLICT (step) DO UPDATE
                       SET completed_at = EXCLUDED.completed_at,
-                          metadata = EXCLUDED.metadata
+                          metadata = COALESCE(setup_state.metadata, '{}'::jsonb)
+                                     || EXCLUDED.metadata
                     """,
                     (datetime.now(timezone.utc), psycopg.types.json.Jsonb({})),
                 )
@@ -2265,9 +2335,9 @@ def execute_queries_parallel(
         future: Future = Future()
         futures_map[future] = name
 
-        def _run(f=future, fn=_timed(name, func)):
+        def _run(f=future, fn=_timed(name, func), ctx=capture_dashboard_scope()):
             try:
-                f.set_result(fn())
+                f.set_result(ctx.run(fn))
             except Exception as e:
                 f.set_exception(e)
 

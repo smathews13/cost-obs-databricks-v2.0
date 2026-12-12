@@ -135,23 +135,23 @@ export interface AWSClusterCost {
   workspace_id: string;
   workspace_name?: string | null;
   state: string | null;
-  total_dbu_hours: number;
-  estimated_aws_cost: number;
+  total_dbus: number;
+  databricks_spend: number;
   days_active: number;
   percentage: number;
 }
 
 export interface AWSInstanceFamily {
   instance_family: string;
-  total_dbu_hours: number;
+  total_dbus: number;
   days_active: number;
 }
 
 export interface AWSCostsResponse {
   clusters: AWSClusterCost[];
   instance_families: AWSInstanceFamily[];
-  total_estimated_cost: number;
-  total_dbu_hours: number;
+  total_databricks_spend: number;
+  total_dbus: number;
   start_date: string;
   end_date: string;
   disclaimer?: string;
@@ -165,8 +165,8 @@ export interface InfraClusterCost {
   driver_instance_type: string | null;
   worker_instance_type: string | null;
   cluster_source: string | null;
-  total_dbu_hours: number;
-  estimated_cost: number;
+  total_dbus: number;
+  databricks_spend: number;
   days_active: number;
   percentage: number;
 }
@@ -174,7 +174,7 @@ export interface InfraClusterCost {
 export interface InfraInstanceFamily {
   instance_family: string;
   instance_type: string | null;
-  total_dbu_hours: number;
+  total_dbus: number;
   days_active: number;
 }
 
@@ -190,8 +190,8 @@ export interface InfraCostsResponse {
   cloud_display_name: string;
   clusters: InfraClusterCost[];
   instance_families: InfraInstanceFamily[];
-  total_estimated_cost: number;
-  total_dbu_hours: number;
+  total_databricks_spend: number;
+  total_dbus: number;
   billing_summary?: InfraBillingSummary;
   start_date: string;
   end_date: string;
@@ -201,8 +201,8 @@ export interface InfraCostsResponse {
 
 export interface InfraCostsTimeseriesPoint {
   date: string;
-  "Infrastructure Cost": number;
-  total_dbu_hours: number;
+  "Databricks Spend": number;
+  total_dbus: number;
 }
 
 export interface InfraCostsTimeseriesResponse {
@@ -478,7 +478,7 @@ export interface AIGatewayModelRow {
   total_tokens: number;
   avg_latency_ms: number;
   error_count: number;
-  estimated_cost_usd: number;
+  estimated_cost_usd: number | null;
   cost_source: "billing" | "token_estimate" | "unavailable";
 }
 
@@ -492,7 +492,7 @@ export interface AIGatewayRouteRow {
   total_tokens: number;
   avg_latency_ms: number;
   error_count: number;
-  estimated_cost_usd: number;
+  estimated_cost_usd: number | null;
   cost_source: "billing" | "token_estimate" | "unavailable";
 }
 
@@ -514,7 +514,7 @@ export interface AIGatewayTimeseriesRow {
   output_tokens: number;
   total_tokens: number;
   avg_latency_ms: number;
-  estimated_cost_usd: number;
+  estimated_cost_usd: number | null;
   cost_source: "billing" | "token_estimate" | "unavailable";
 }
 

@@ -1,7 +1,6 @@
 """Customer-safe runtime feedback configuration."""
 
 import asyncio
-import time
 from unittest.mock import patch
 
 from backend import feedback
@@ -214,22 +213,17 @@ def test_feedback_targets_timeout_keeps_fast_public_targets(monkeypatch):
         "https://github.com/example/project/issues/new",
     )
     monkeypatch.setenv("COST_OBS_FEEDBACK_EMAIL", "feedback@example.com")
-    monkeypatch.setattr(feedback, "_FEEDBACK_SETTINGS_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(feedback, "_FEEDBACK_SETTINGS_TIMEOUT_SECONDS", 0)
     feedback.invalidate_feedback_settings_cache()
 
-    def slow_load():
-        time.sleep(1.0)
-        return None
-
     async def invoke():
-        started = time.monotonic()
-        targets = await user.get_feedback_targets()
-        return targets, time.monotonic() - started
+        pending = asyncio.get_running_loop().create_future()
+        with patch.object(feedback.asyncio, "to_thread", new=lambda *_: pending):
+            targets = await user.get_feedback_targets()
+        assert pending.cancelled()
+        return targets
 
-    with patch.object(feedback, "_load_persisted_feedback_slack_url", side_effect=slow_load):
-        targets, elapsed = asyncio.run(invoke())
-
-    assert elapsed < 0.6
+    targets = asyncio.run(invoke())
     assert targets["github_issue_url"] == "https://github.com/example/project/issues/new"
     assert targets["email_href"].startswith("mailto:feedback@example.com")
     assert targets["slack"] is None

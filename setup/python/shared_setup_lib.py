@@ -20,6 +20,7 @@ import os
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Generator
 
 import psycopg
@@ -113,6 +114,9 @@ def pg_conn() -> Generator[psycopg.Connection, None, None]:
 # setup_state helpers
 # ---------------------------------------------------------------------------
 
+# Release recorded in setup_state so support can tell which setup ran.
+SETUP_VERSION = "2.1"
+
 _SETUP_STATE_DDL = """
 CREATE TABLE IF NOT EXISTS public.setup_state (
     step        TEXT PRIMARY KEY,
@@ -179,10 +183,23 @@ def _probe_existing_deployment(w: WorkspaceClient) -> dict:
             ),
             wait_timeout="30s",
         )
+        state = getattr(getattr(getattr(resp, "status", None), "state", None), "value", None) or str(
+            getattr(getattr(resp, "status", None), "state", "") or ""
+        )
+        if "SUCCEEDED" not in str(state).upper():
+            raise RuntimeError(f"probe statement did not finish (state={state})")
         rows = (resp.result.data_array or []) if resp.result else []
-        signals["has_v1_mv"] = bool(rows) and int(rows[0][0]) > 0
+        if not rows:
+            raise RuntimeError("probe statement returned no rows")
+        signals["has_v1_mv"] = int(rows[0][0]) > 0
     except Exception as exc:
-        print(f"[detect_deployment_mode] MV probe failed (assuming absent): {exc}")
+        # Fail closed: guessing "fresh" would skip the v1 migration and rebuild
+        # gold over the v1 schema.
+        raise RuntimeError(
+            "Could not tell whether a v1 install exists in "
+            f"{catalog}.{schema} ({exc}). Set DEPLOYMENT_MODE to 'fresh' or "
+            "'migrate' (the -t fresh and -t upgrade targets do this) and rerun."
+        ) from exc
 
     return signals
 
@@ -469,7 +486,13 @@ def _require_successful_lakebase_sync(summary: object) -> None:
             from backend.materialized_views import OPTIONAL_GOLD_TABLES
             optional = set(OPTIONAL_GOLD_TABLES)
         except Exception:
-            optional = {"daily_cloud_actuals", "daily_azure_actuals", "daily_gcp_actuals", "use_case_dashboard_objects"}
+            optional = {
+                "daily_ai_gateway",
+                "daily_cloud_actuals",
+                "daily_azure_actuals",
+                "daily_gcp_actuals",
+                "use_case_dashboard_objects",
+            }
         optional.add("dbsql_cost_per_query")
         for name, rec in tables.items():
             if name in optional:
@@ -485,6 +508,16 @@ def _require_successful_lakebase_sync(summary: object) -> None:
         raise RuntimeError(
             "Lakebase gold copy incomplete: " + "; ".join(required_errors)
         )
+
+
+def _grant_setup_state_to_role(conn: psycopg.Connection, role: str) -> None:
+    """Let the app read setup markers (deployment path, setup version) and
+    record its own setup_complete. setup_state lives in public, outside the
+    schemas granted above."""
+    _ensure_setup_state(conn)
+    with conn.cursor() as cur:
+        cur.execute(f'GRANT USAGE ON SCHEMA public TO "{role}"')
+        cur.execute(f'GRANT SELECT, INSERT, UPDATE ON public.setup_state TO "{role}"')
 
 
 def _grant_pg_schema_to_role(
@@ -510,7 +543,15 @@ def _grant_pg_schema_to_role(
         )
 
 
-def _run_migration_file(conn: psycopg.Connection, path: str) -> None:
+_INITIAL_SCHEMA_SQL = (
+    Path(__file__).parent.parent.parent
+    / "migrations"
+    / "lakebase"
+    / "001_initial_schema.sql"
+)
+
+
+def _run_migration_file(conn: psycopg.Connection, path: Path) -> None:
     """Execute a SQL migration file as a single transaction."""
     with open(path) as f:
         sql = f.read()
@@ -554,9 +595,51 @@ def _ensure_endpoint_scale_to_zero() -> None:
         print(f"[bootstrap_lakebase] WARNING: could not set scale-to-zero: {e}")
 
 
+def _ensure_initial_owner(conn: psycopg.Connection) -> str:
+    """Atomically bind a fresh install to the bundle installer."""
+
+    installer = os.environ.get("INSTALLER_EMAIL", "").strip().lower()
+    if not installer or "@" not in installer or len(installer) > 320:
+        raise EnvironmentError(
+            "INSTALLER_EMAIL is required for a fail-closed install and must be "
+            "the bundle installer's email address"
+        )
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext('cost_obs_initial_owner'))")
+        cur.execute(
+            "SELECT subject_id FROM user_permissions "
+            "WHERE subject_type = 'user' AND role IN ('owner', 'admin') "
+            "ORDER BY granted_at LIMIT 1"
+        )
+        existing = cur.fetchone()
+        if existing:
+            owner = str(existing[0]).strip().lower()
+            print(f"[bootstrap_lakebase] Initial owner already configured: {owner}")
+            return owner
+        cur.execute(
+            """
+            INSERT INTO user_permissions
+              (subject_id, subject_type, role, granted_by, granted_at)
+            VALUES (%s, 'user', 'owner', %s, now())
+            ON CONFLICT (subject_id) DO UPDATE
+              SET subject_type = 'user',
+                  role = 'owner',
+                  granted_by = EXCLUDED.granted_by,
+                  granted_at = EXCLUDED.granted_at
+            """,
+            (installer, installer),
+        )
+    print(f"[bootstrap_lakebase] Bound initial owner to installer: {installer}")
+    return installer
+
+
 def bootstrap_lakebase() -> None:
     """Create schema, OAuth role, grants, ALTER DEFAULT PRIVILEGES, and all tables."""
-    import os as _os
+    if not _INITIAL_SCHEMA_SQL.is_file():
+        raise FileNotFoundError(
+            "The bundle did not upload migrations/lakebase/001_initial_schema.sql. "
+            "Deploy the complete bundle again before rerunning setup."
+        )
     schema = os.environ["COST_OBS_SCHEMA"]
     catalog = os.environ["COST_OBS_CATALOG"]
     _ensure_endpoint_scale_to_zero()
@@ -597,38 +680,43 @@ def bootstrap_lakebase() -> None:
                         raise
             _grant_pg_schema_to_role(conn, schema, sp_uuid, current_role)
             _grant_pg_schema_to_role(conn, gold_schema, sp_uuid, current_role)
+            _grant_setup_state_to_role(conn, sp_uuid)
             print(
                 f"[bootstrap_lakebase] Grants applied for {sp_uuid} on "
                 f"schemas {schema} and {gold_schema}"
             )
         sp_uuid = oauth_role
 
+        # 5. Schema migration 001 always runs: every statement is idempotent,
+        # and installs bootstrapped by an older release need the tables added
+        # since (user_permissions, app_config, ...) before the owner check.
+        _ensure_setup_state(conn)
+        _run_migration_file(conn, _INITIAL_SCHEMA_SQL)
+
         if _is_step_done(conn, "bootstrap_lakebase"):
-            print("[bootstrap_lakebase] Already complete — grants refreshed, skipping remaining steps.")
+            owner = _ensure_initial_owner(conn)
+            print(
+                "[bootstrap_lakebase] Already complete — grants and initial owner "
+                f"refreshed ({owner}), skipping remaining steps."
+            )
             return
 
-        # 5. Run schema migration 001 (creates all application tables)
-        _ensure_setup_state(conn)
-        migration_dir = _os.path.join(
-            _os.path.dirname(_os.path.dirname(_os.path.dirname(__file__))),
-            "migrations", "lakebase",
-        )
-        migration_001 = _os.path.join(migration_dir, "001_initial_schema.sql")
-        if _os.path.exists(migration_001):
-            _run_migration_file(conn, migration_001)
-        else:
-            print(f"[bootstrap_lakebase] WARNING: migration file not found at {migration_001}")
-
+        owner = _ensure_initial_owner(conn)
         _mark_step_done(conn, "bootstrap_lakebase", {
             "catalog": catalog,
             "schema": schema,
             "sp_uuid": sp_uuid,
             "current_role": current_role,
+            "initial_owner": owner,
         })
         print("[bootstrap_lakebase] Complete.")
 
 
 _GENIE_SPACE_NAME = "cost-obs"
+
+
+def _enabled(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _persist_genie_space_id(space_id: str) -> None:
@@ -684,7 +772,12 @@ def _ensure_genie_space(w) -> str:
                 print(f"[seed_genie] Reusing existing '{_GENIE_SPACE_NAME}' space {sid}")
                 return str(sid)
     except Exception as exc:
-        print(f"[seed_genie] Could not list Genie spaces ({type(exc).__name__}): {exc}")
+        # Creating a space without knowing whether one exists would leave a
+        # duplicate on every rerun; stop instead.
+        raise RuntimeError(
+            f"Could not check for an existing '{_GENIE_SPACE_NAME}' Genie space "
+            f"({type(exc).__name__}). Rerun setup, or set GENIE_SPACE_ID."
+        ) from exc
 
     warehouse_id = os.environ.get("DATABRICKS_WAREHOUSE_ID", "").strip()
     if not warehouse_id:
@@ -727,10 +820,15 @@ def seed_genie() -> None:
     setup time, stores the id in Lakebase, grants the app SP CAN_RUN, and
     best-effort seeds instructions. Re-running is idempotent.
     """
-    with pg_conn() as conn:
-        if _is_step_done(conn, "seed_genie"):
-            print("[seed_genie] Already complete — skipping.")
-            return
+    if not _enabled("ENABLE_GENIE"):
+        with pg_conn() as conn:
+            _mark_step_done(
+                conn,
+                "seed_genie",
+                {"enabled": False, "verified": True, "reason": "disabled_by_bundle"},
+            )
+        print("[seed_genie] Disabled by bundle configuration.")
+        return
 
     w = _get_workspace_client()
     genie_space_id = _ensure_genie_space(w)
@@ -761,23 +859,22 @@ def seed_genie() -> None:
             f"Error: {type(exc).__name__}: {exc}"
         )
 
-    # (2) Grant the app SP CAN_RUN on the space at runtime. The app-resource
-    # binding was removed from the DAB (an empty space_id breaks deploy), so
-    # this is where the app SP gets access — needed for SP-auth deployments
-    # where conversational calls run as the SP rather than the end user.
-    # Best-effort: the Genie permissions API is not yet stable, so on failure
-    # we log a clear manual instruction and continue.
-    sp_granted = False
-    if reachable:
-        sp_granted = _grant_app_sp_can_run_genie(w, genie_space_id)
+    if not reachable:
+        raise RuntimeError(f"Configured Genie space {genie_space_id} is not reachable")
 
     # (3) Best-effort API seeding. The Databricks Genie space configuration
     # endpoints aren't part of the stable SDK yet, so we try a few known
     # candidate paths via the raw API client. If none succeed, we skip and
     # fall through to the manual-setup file (step 4).
     api_seeded = False
-    if reachable:
-        api_seeded = _try_api_seed_genie(w, genie_space_id, TRUSTED_ASSETS, INSTRUCTIONS, EXAMPLE_QUERIES, BENCHMARK_QUESTIONS)
+    api_seeded = _try_api_seed_genie(
+        w,
+        genie_space_id,
+        TRUSTED_ASSETS,
+        INSTRUCTIONS,
+        EXAMPLE_QUERIES,
+        BENCHMARK_QUESTIONS,
+    )
 
     # (4) Manual-setup fallback — always write the markdown doc. This is what
     # operators actually consume today; the API path above is aspirational.
@@ -798,26 +895,25 @@ def seed_genie() -> None:
     print(render_manual_setup_doc())
     print("=" * 72 + "\n")
 
-    if not sp_granted:
-        print(
-            "[seed_genie] ACTION — could not grant the app service principal "
-            "CAN_RUN on the Genie space programmatically. If this is an SP-auth "
-            "deployment, open the Genie space → Share, and grant the app's "
-            "service principal 'Can run' so conversational queries work when no "
-            "end-user token is present."
+    if not api_seeded:
+        raise RuntimeError(
+            "Genie was enabled but curation APIs did not accept every required "
+            "configuration section. Disable Genie or complete curation before retrying."
         )
+    _verify_genie_curation(w, genie_space_id, TRUSTED_ASSETS)
 
     with pg_conn() as conn:
         _mark_step_done(conn, "seed_genie", {
+            "enabled": True,
+            "verified": True,
             "space_id": genie_space_id,
             "reachable": reachable,
-            "sp_granted": sp_granted,
             "api_seeded": api_seeded,
             "manual_doc": doc_path,
         })
     print(
         f"[seed_genie] Complete. space_id={genie_space_id}, reachable={reachable}, "
-        f"sp_granted={sp_granted}, api_seeded={api_seeded}, manual_doc={doc_path}."
+        f"api_seeded={api_seeded}, manual_doc={doc_path}."
     )
 
 
@@ -861,6 +957,24 @@ def _grant_app_sp_can_run_genie(w, space_id: str) -> bool:
     return False
 
 
+def _verify_genie_curation(w, space_id: str, trusted_assets) -> None:
+    """Read the saved space and prove the required table spine is present."""
+
+    saved = w.api_client.do(
+        "GET",
+        f"/api/2.0/genie/spaces/{space_id}?include_serialized_space=true",
+    )
+    serialized = json.dumps(saved, sort_keys=True)
+    missing = [asset for asset in trusted_assets if asset not in serialized]
+    if missing:
+        raise RuntimeError(
+            f"Genie curation verification failed; missing trusted assets: {missing}"
+        )
+    print(
+        f"[seed_genie] Verified saved curation for {len(trusted_assets)} trusted assets."
+    )
+
+
 def _try_api_seed_genie(
     w,
     space_id: str,
@@ -899,17 +1013,17 @@ def _try_api_seed_genie(
         ),
     ]
 
-    any_success = False
+    successes = 0
     for path, body in candidate_endpoints:
         try:
             # api_client.do() is the Databricks SDK's raw REST call — works for
             # any endpoint the SDK doesn't expose a typed method for.
             w.api_client.do(method="POST", path=path, body=body)
             print(f"[seed_genie] Seeded via API: {path}")
-            any_success = True
+            successes += 1
         except Exception as exc:
             print(f"[seed_genie] API path {path} unavailable ({type(exc).__name__}) — skipping.")
-    return any_success
+    return successes == len(candidate_endpoints)
 
 
 def _write_workspace_file(w, path: str, content: str) -> None:
@@ -935,17 +1049,89 @@ def _write_workspace_file(w, path: str, content: str) -> None:
 
 
 def setup_usage_policy() -> None:
-    """Create or validate serverless usage policy for cost attribution."""
+    """Create/update and read-back verify the optional account budget policy."""
+    if not _enabled("ENABLE_USAGE_POLICY"):
+        with pg_conn() as conn:
+            _mark_step_done(
+                conn,
+                "usage_policy",
+                {"enabled": False, "verified": True, "reason": "disabled_by_bundle"},
+            )
+        print("[setup_usage_policy] Disabled by bundle configuration.")
+        return
+
+    account_id = os.environ.get("DATABRICKS_ACCOUNT_ID", "").strip()
+    if not account_id:
+        raise EnvironmentError(
+            "DATABRICKS_ACCOUNT_ID is required when ENABLE_USAGE_POLICY=true"
+        )
+    policy_name = (
+        os.environ.get("USAGE_POLICY_NAME", "").strip() or "cost-observability"
+    )
+    workspace_id = int(_get_workspace_client().get_workspace_id())
+
+    from databricks.sdk import AccountClient
+    from databricks.sdk.service.billing import BudgetPolicy
+    from databricks.sdk.service.compute import CustomPolicyTag
+
+    account = AccountClient(account_id=account_id)
+    existing = next(
+        (
+            policy
+            for policy in account.budget_policy.list()
+            if str(policy.policy_name or "") == policy_name
+        ),
+        None,
+    )
+    # Rerunning setup must not drop workspaces or tags someone else bound to
+    # an existing policy: merge ours into what is already there.
+    bound = {int(item) for item in (getattr(existing, "binding_workspace_ids", None) or [])}
+    existing_tags = [
+        tag for tag in (getattr(existing, "custom_tags", None) or [])
+        if (str(tag.key or ""), str(tag.value or "")) != ("cost_observability", "true")
+    ]
+    desired = BudgetPolicy(
+        policy_name=policy_name,
+        binding_workspace_ids=sorted(bound | {workspace_id}),
+        custom_tags=[
+            *existing_tags,
+            CustomPolicyTag(key="cost_observability", value="true"),
+        ],
+    )
+    if existing and existing.policy_id:
+        policy = account.budget_policy.update(existing.policy_id, desired)
+    else:
+        policy = account.budget_policy.create(policy=desired)
+    policy_id = str(policy.policy_id or "")
+    if not policy_id:
+        raise RuntimeError("Usage policy API returned no policy_id")
+
+    verified = account.budget_policy.get(policy_id)
+    workspace_ids = {int(item) for item in (verified.binding_workspace_ids or [])}
+    tags = {
+        (str(tag.key or ""), str(tag.value or ""))
+        for tag in (verified.custom_tags or [])
+    }
+    if (
+        verified.policy_name != policy_name
+        or workspace_id not in workspace_ids
+        or ("cost_observability", "true") not in tags
+    ):
+        raise RuntimeError("Usage policy read-back verification failed")
+
     with pg_conn() as conn:
-        if _is_step_done(conn, "usage_policy"):
-            print("[setup_usage_policy] Already complete — skipping.")
-            return
-
-        # TODO: call account-level API to create/validate usage policy
-        # Requires account-admin or workspace-admin with policy permissions.
-        print("[setup_usage_policy] Usage policy validated (no-op placeholder).")
-
-        _mark_step_done(conn, "usage_policy")
+        _mark_step_done(
+            conn,
+            "usage_policy",
+            {
+                "enabled": True,
+                "verified": True,
+                "policy_id": policy_id,
+                "policy_name": policy_name,
+                "workspace_id": workspace_id,
+            },
+        )
+    print(f"[setup_usage_policy] Verified policy {policy_name} ({policy_id}).")
 
 
 def _verify_sp_can_read_gold(catalog: str, schema: str) -> None:
@@ -991,6 +1177,24 @@ def _verify_lakebase_has_gold() -> None:
     print(f"[verify] Lakebase gold daily_usage_summary has {count} rows.")
 
 
+def _verified_optional_step(step: str, enabled: bool) -> dict:
+    with pg_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT metadata FROM public.setup_state WHERE step = %s",
+                (step,),
+            )
+            row = cur.fetchone()
+    metadata = row[0] if row and isinstance(row[0], dict) else {}
+    if not metadata or metadata.get("verified") is not True:
+        raise RuntimeError(f"Optional setup step {step} has no verified marker")
+    if bool(metadata.get("enabled")) != enabled:
+        raise RuntimeError(
+            f"Optional setup step {step} marker does not match bundle configuration"
+        )
+    return metadata
+
+
 def verify() -> None:
     """Run smoke checks and write the final setup_complete marker."""
     catalog = os.environ["COST_OBS_CATALOG"]
@@ -1013,6 +1217,21 @@ def verify() -> None:
     _verify_lakebase_has_gold()
     _verify_sp_can_read_gold(catalog, schema)
 
+    genie_enabled = _enabled("ENABLE_GENIE")
+    genie_metadata = _verified_optional_step("seed_genie", genie_enabled)
+    if genie_enabled:
+        from genie_curation import TRUSTED_ASSETS
+
+        _verify_genie_curation(
+            _get_workspace_client(),
+            str(genie_metadata.get("space_id") or ""),
+            TRUSTED_ASSETS,
+        )
+    _verified_optional_step(
+        "usage_policy",
+        _enabled("ENABLE_USAGE_POLICY"),
+    )
+
     with pg_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT step, completed_at FROM public.setup_state ORDER BY completed_at")
@@ -1023,6 +1242,9 @@ def verify() -> None:
             "catalog": catalog,
             "schema": schema,
             "verified_at": datetime.now(timezone.utc).isoformat(),
+            "setup_version": SETUP_VERSION,
+            "bundle_target": os.environ.get("BUNDLE_TARGET", "") or None,
+            "bundle_commit": os.environ.get("BUNDLE_COMMIT", "") or None,
         })
 
     print("[verify] Setup complete.")

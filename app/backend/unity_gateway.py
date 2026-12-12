@@ -15,6 +15,7 @@ SDKs fall back to the Unity Catalog REST paths.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from typing import Any, Callable
 
@@ -28,6 +29,12 @@ _columns_cache: TTLCache = TTLCache(maxsize=8, ttl=3600)
 _inventory_cache: TTLCache = TTLCache(maxsize=8, ttl=300)
 _inventory_lock = threading.Lock()
 INVENTORY_TIMEOUT_S = 5.0
+
+
+def gateway_usage_table() -> str:
+    """Resolve the opt-in table; the bundle uses 'disabled' instead of an empty env value."""
+    table = os.environ.get("AI_GATEWAY_USAGE_TABLE", "").strip()
+    return "" if table == "disabled" else table
 
 
 def cached_inventory(

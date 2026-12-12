@@ -3,6 +3,7 @@
 import asyncio
 import concurrent.futures
 import concurrent.futures.thread as _fut_thread
+import json
 import logging
 import os
 import threading
@@ -14,6 +15,7 @@ from datetime import timedelta
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -27,6 +29,7 @@ from backend.routers import (
     conversational,
     dbsql,
     debug,
+    deployment,
     gcp_actual,
     genie_cost,
     health,
@@ -78,7 +81,23 @@ class UserAuthMiddleware:
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
+            from backend import deployment_path
+
+            if deployment_path.blocks_request(scope.get("path", "")):
+                from starlette.responses import JSONResponse
+
+                response = JSONResponse(
+                    {
+                        "error": "unsupported_deployment_path",
+                        "detail": deployment_path.UNSUPPORTED_MESSAGE,
+                    },
+                    status_code=409,
+                )
+                await response(scope, receive, send)
+                return
             from backend.db import _auth_mode, _user_token, reset_source_labels, set_source_labels
+            from backend.workspace_filter import _request_policy
+
             headers = {k.lower(): v for k, v in scope.get("headers", [])}
             raw_token = headers.get(b"x-forwarded-access-token", b"").decode()
             # If auth mode is locked to SP, never use the user token — every query
@@ -97,9 +116,11 @@ class UserAuthMiddleware:
                 sl_token = set_source_labels(labels)
             except Exception:
                 sl_token = set_source_labels([])
+            policy_token = _request_policy.set({})
             try:
                 await self.app(scope, receive, send)
             finally:
+                _request_policy.reset(policy_token)
                 _user_token.reset(ctx_token)
                 if sl_token is not None:
                     reset_source_labels(sl_token)
@@ -142,6 +163,45 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
         response.headers["X-Request-ID"] = request_id
 
         return response
+
+
+class PrivacyMaskingMiddleware(BaseHTTPMiddleware):
+    """Mask sensitive JSON fields at the final API response boundary."""
+
+    async def dispatch(self, request: Request, call_next):
+        response = await call_next(request)
+        if (
+            not request.url.path.startswith("/api/")
+            or "application/json" not in response.headers.get("content-type", "")
+        ):
+            return response
+
+        from backend.privacy import mask_payload, masking_config
+
+        config = await asyncio.to_thread(masking_config)
+        if not any(config.values()):
+            return response
+        body = b"".join([chunk async for chunk in response.body_iterator])
+        try:
+            payload = json.loads(body)
+        except (TypeError, ValueError, UnicodeDecodeError):
+            return Response(
+                content=body,
+                status_code=response.status_code,
+                headers=dict(response.headers),
+                media_type=response.media_type,
+                background=response.background,
+            )
+        masked = mask_payload(payload, **config)
+        headers = dict(response.headers)
+        headers.pop("content-length", None)
+        return Response(
+            content=json.dumps(masked, separators=(",", ":"), default=str),
+            status_code=response.status_code,
+            headers=headers,
+            media_type="application/json",
+            background=response.background,
+        )
 
 
 def setup_and_check_warehouse():
@@ -706,6 +766,27 @@ def startup_tasks():
     else:
         logger.info("Setup already complete — skipping system table grants")
 
+    # Step 0c1: Work out the deployment path (bundle, Git update of a bundle
+    # install, or an unsupported Git-only install that must fail closed).
+    try:
+        from backend import deployment_path
+        info = deployment_path.resolve(force=True)
+        logger.info("Deployment path: %s (supported=%s)", info["path"], info["supported"])
+        if not info["supported"]:
+            logger.error(deployment_path.UNSUPPORTED_MESSAGE)
+            return
+    except Exception as e:
+        logger.warning(f"Deployment path check failed (non-fatal): {e}")
+
+    # Step 0c1b: Scrub plaintext credentials left in legacy connection files.
+    try:
+        from backend.routers.settings import scrub_legacy_connection_files
+        scrubbed = scrub_legacy_connection_files()
+        if scrubbed["files_rewritten"] or scrubbed["files_deleted"]:
+            logger.info("Legacy connection files scrubbed: %s", scrubbed)
+    except Exception as e:
+        logger.warning(f"Legacy connection scrub failed (non-fatal): {type(e).__name__}")
+
     # Step 0c2: Keep the bundle's catalog/schema in Lakebase so a later Deploy
     # from Git (whose app.yaml does not set them) uses the same location.
     try:
@@ -1032,11 +1113,18 @@ except Exception as _e:
 
 # Request logging middleware
 app.add_middleware(RequestLoggingMiddleware)
+app.add_middleware(PrivacyMaskingMiddleware)
 
 # User authorization middleware — runs inside logging so requests show correct identity.
 # Reads x-forwarded-access-token injected by Databricks Apps when user authorization
 # is enabled (Public Preview). No-op when the header is absent.
 app.add_middleware(UserAuthMiddleware)
+
+# Route role matrix (P0-03): outermost, so unauthorized requests never reach
+# handlers. See backend/route_policy.py.
+from backend.route_policy_middleware import RoutePolicyMiddleware  # noqa: E402
+
+app.add_middleware(RoutePolicyMiddleware)
 
 # CORS configuration - externalized for production
 # Set CORS_ORIGINS env var for production (comma-separated list of origins)
@@ -1051,6 +1139,7 @@ app.add_middleware(
 
 # Include routers
 app.include_router(health.router, prefix="/api", tags=["health"])
+app.include_router(deployment.router, prefix="/api", tags=["deployment"])
 app.include_router(ai_gateway.router, prefix="/api/ai-gateway", tags=["ai-gateway"])
 if _has_budget and budget is not None:
     app.include_router(budget.router, prefix="/api/budget", tags=["budget"])

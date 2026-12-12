@@ -249,6 +249,24 @@ def _find_weasyprint_cli() -> str | None:
     return shutil.which("weasyprint")
 
 
+def _load_homebrew_libraries() -> None:
+    if sys.platform != "darwin" or os.environ.get("DYLD_FALLBACK_LIBRARY_PATH"):
+        return
+    brew = shutil.which("brew")
+    if not brew:
+        return
+    prefix = subprocess.run([brew, "--prefix"], capture_output=True, text=True, check=False)
+    if prefix.returncode or not prefix.stdout.strip():
+        return
+    opt = Path(prefix.stdout.strip()) / "opt"
+    libraries = [opt / package / "lib" for package in ("glib", "pango", "harfbuzz", "fontconfig")]
+    if all(path.is_dir() for path in libraries):
+        # macOS reads the loader path at process startup. Restart the pinned Python
+        # instead of silently falling back to Homebrew's potentially older CLI.
+        env = {**os.environ, "DYLD_FALLBACK_LIBRARY_PATH": os.pathsep.join(map(str, libraries))}
+        os.execve(sys.executable, [sys.executable, *sys.argv], env)
+
+
 def write_pdf(html: str, css_path: Path, pdf_path: Path, base_dir: Path) -> None:
     pdf_path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -295,6 +313,7 @@ def main() -> int:
     if not args.css.is_file():
         print(f"CSS not found: {args.css}", file=sys.stderr)
         return 1
+    _load_homebrew_libraries()
     os.environ.setdefault("WEASYPRINT_FETCH", "0")
     if args.check:
         with tempfile.TemporaryDirectory() as tmp:

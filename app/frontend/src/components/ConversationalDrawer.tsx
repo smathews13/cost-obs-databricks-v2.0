@@ -99,6 +99,14 @@ export function ConversationalDrawer({ open, onClose }: ConversationalDrawerProp
           </div>
         ) : (
           <>
+            {status?.scope?.summary && (
+              <p
+                data-testid="ask-genie-scope"
+                className="border-b border-gray-200 bg-gray-50 px-4 py-2 text-xs text-gray-600"
+              >
+                {status.scope.summary}
+              </p>
+            )}
             <div ref={scrollRef} className="flex-1 overflow-y-auto p-4">
               {turns.length === 0 ? (
                 <EmptyState onPick={(q) => { setInput(q); }} />

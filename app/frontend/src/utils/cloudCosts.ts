@@ -25,6 +25,11 @@ export function applyInfraPricing(
   const summary = data.billing_summary;
   return {
     ...data,
+    total_databricks_spend: scale(data.total_databricks_spend ?? 0),
+    clusters: data.clusters.map((cluster) => ({
+      ...cluster,
+      databricks_spend: scale(cluster.databricks_spend ?? 0),
+    })),
     billing_summary: summary
       ? {
           ...summary,

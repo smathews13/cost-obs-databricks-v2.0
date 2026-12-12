@@ -1,23 +1,28 @@
 """App settings endpoints - Cloud infrastructure connections management."""
 
 import asyncio
+import base64
+import ipaddress
 import json
 import logging
 import os
+import re
+import socket
 import threading
 import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from http.client import HTTPSConnection
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlparse, urlsplit
 
-import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
+from backend.route_policy import request_email as _request_email
 from backend.routers.user import require_admin
 
 router = APIRouter()
@@ -48,25 +53,19 @@ _APP_RESPONSE_CACHE_TABLE = "app_response_cache"
 
 def _require_admin(request: Request) -> str:
     """Raise 403 if the requesting user is not an admin. Returns email on success."""
-    email = request.headers.get("X-Forwarded-Email", os.getenv("USER", "dev@local"))
+    email = _request_email(request).strip()
+    if not email:
+        raise HTTPException(status_code=401, detail="Trusted app identity required")
     if not _is_admin_email(email, _load_user_permissions()):
         raise HTTPException(status_code=403, detail="Admin role required")
     return email
 
 
 def _is_admin_email(email: str, perms: dict) -> bool:
-    """Mirror user.py::_get_user_role. With no admins configured yet (fresh deploy)
-    everyone is admin; while the store can't be read, only the app's creator is."""
-    from backend.routers.user import app_creator_email
-
+    """Mirror user.py::_get_user_role and fail closed on missing state."""
     needle = str(email).strip().lower()
     admins = [str(item).strip().lower() for item in perms.get("admins", [])]
-    if needle in admins:
-        return True
-    if perms.get("unavailable"):
-        creator = app_creator_email()
-        return bool(creator) and needle == creator
-    return not admins
+    return bool(needle) and needle in admins
 
 
 _ARCHITECTURE_PDF = (
@@ -180,7 +179,6 @@ def _prewarm_tables_cache() -> None:
 # File-based storage (fallback / dev only — production uses Delta tables)
 SETTINGS_DIR = os.path.join(os.path.dirname(__file__), "..", "..", ".settings")
 CLOUD_CONNECTIONS_FILE = os.path.join(SETTINGS_DIR, "cloud_connections.json")
-WEBHOOK_SETTINGS_FILE = os.path.join(SETTINGS_DIR, "webhook_settings.json")
 WAREHOUSE_SETTINGS_FILE = os.path.join(SETTINGS_DIR, "warehouse_settings.json")
 PRICING_SETTINGS_FILE = os.path.join(SETTINGS_DIR, "pricing_settings.json")
 USER_PERMISSIONS_FILE = os.path.join(SETTINGS_DIR, "user_permissions.json")
@@ -235,13 +233,6 @@ def _ensure_connections_table() -> None:
         f"CREATE TABLE IF NOT EXISTS {_config_table('app_cloud_connections')} "
         f"(id STRING NOT NULL, name STRING, provider STRING, created_at STRING, "
         f"config_json STRING, updated_at TIMESTAMP) USING DELTA"
-    )
-
-
-def _ensure_webhook_table() -> None:
-    _ensure_config_table(
-        f"CREATE TABLE IF NOT EXISTS {_config_table('app_webhook_settings')} "
-        f"(slack_webhook_url STRING, updated_at TIMESTAMP) USING DELTA"
     )
 
 
@@ -435,25 +426,72 @@ def restore_refresh_log_from_delta() -> None:
     logger.info("Restored refresh log (last_refresh=%s)", log_data.get("last_refresh_utc"))
 
 
+class GovernedSecretRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scope: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.-]+$")
+    key: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.-]+$")
+
+
 class CloudConnectionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str
     provider: str  # "azure", "aws", "gcp"
     # Azure fields
     tenant_id: Optional[str] = None
     subscription_id: Optional[str] = None
     client_id: Optional[str] = None
-    client_secret: Optional[str] = None
     # AWS fields
     aws_account_id: Optional[str] = None
-    access_key_id: Optional[str] = None
-    secret_access_key: Optional[str] = None
     region: Optional[str] = None
     # GCP fields
     project_id: Optional[str] = None
-    service_account_key: Optional[str] = None
+    secret_refs: dict[str, GovernedSecretRef] = Field(default_factory=dict)
 
 
 _CONN_TOP_LEVEL = {"id", "name", "provider", "created_at"}
+_PLAINTEXT_CREDENTIAL_KEYS = {
+    "access_key_id",
+    "client_secret",
+    "password",
+    "private_key",
+    "secret_access_key",
+    "service_account_key",
+    "token",
+}
+
+
+_SECRET_VALUE_PATTERNS = (
+    re.compile(r"hooks\.slack\.com/services/", re.IGNORECASE),
+    re.compile(r"\bdapi[0-9a-f]{32}\b"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r'"private_key"\s*:'),
+)
+
+
+def looks_like_secret_value(value: Any) -> bool:
+    """True for values that are credentials whatever key they are stored under."""
+    return isinstance(value, str) and any(p.search(value) for p in _SECRET_VALUE_PATTERNS)
+
+
+def _sanitize_connection(conn: dict) -> dict:
+    """Return metadata and governed references only."""
+
+    sanitized = {
+        key: value
+        for key, value in conn.items()
+        if str(key).lower() not in _PLAINTEXT_CREDENTIAL_KEYS and not looks_like_secret_value(value)
+    }
+    if any(conn.get(key) for key in _PLAINTEXT_CREDENTIAL_KEYS) or any(
+        looks_like_secret_value(value) for value in conn.values()
+    ):
+        sanitized["requires_secret_reconfiguration"] = True
+    refs = sanitized.get("secret_refs")
+    if not isinstance(refs, dict):
+        sanitized.pop("secret_refs", None)
+    return sanitized
 
 
 def _ensure_connections_table_lb() -> None:
@@ -481,7 +519,7 @@ def _load_connections_from_table() -> list[dict]:
                 cfg = r.get("config")
                 if isinstance(cfg, dict):
                     conn.update(cfg)
-                result.append(conn)
+                result.append(_sanitize_connection(conn))
             return result
     except Exception as e:
         logger.debug("Lakebase connections read failed, will try UC: %s", e)
@@ -509,7 +547,7 @@ def _load_connections_from_table() -> list[dict]:
                 conn.update(json.loads(r["config_json"]))
             except Exception:
                 pass
-        result.append(conn)
+        result.append(_sanitize_connection(conn))
     return result
 
 
@@ -522,6 +560,7 @@ def _save_all_connections_to_table(connections: list[dict]) -> None:
             _ensure_connections_table_lb()
             lakebase_execute("DELETE FROM cloud_connections")
             for conn in connections:
+                conn = _sanitize_connection(conn)
                 config = {k: v for k, v in conn.items() if k not in _CONN_TOP_LEVEL}
                 lakebase_execute(
                     "INSERT INTO cloud_connections (id, name, provider, created_at, config) "
@@ -539,6 +578,7 @@ def _save_all_connections_to_table(connections: list[dict]) -> None:
         table = _config_table("app_cloud_connections")
         execute_write(f"DELETE FROM {table}", None)
         for conn in connections:
+            conn = _sanitize_connection(conn)
             config = {k: v for k, v in conn.items() if k not in _CONN_TOP_LEVEL}
             execute_write(
                 f"INSERT INTO {table} (id, name, provider, created_at, config_json, updated_at) "
@@ -556,6 +596,7 @@ def _save_all_connections_to_table(connections: list[dict]) -> None:
 
 
 def _upsert_connection_to_table(conn: dict) -> None:
+    conn = _sanitize_connection(conn)
     config = {k: v for k, v in conn.items() if k not in _CONN_TOP_LEVEL}
 
     # Primary: Lakebase (ON CONFLICT upsert)
@@ -645,7 +686,7 @@ def _load_connections_from_file() -> list[dict]:
     if os.path.exists(CLOUD_CONNECTIONS_FILE):
         try:
             with open(CLOUD_CONNECTIONS_FILE) as f:
-                return json.load(f)
+                return [_sanitize_connection(item) for item in json.load(f)]
         except (json.JSONDecodeError, IOError):
             return []
     if os.path.exists(AZURE_CONNECTIONS_FILE):
@@ -656,16 +697,56 @@ def _load_connections_from_file() -> list[dict]:
                 if "provider" not in conn:
                     conn["provider"] = "azure"
             _save_connections_to_file(connections)
-            return connections
+            return [_sanitize_connection(item) for item in connections]
         except (json.JSONDecodeError, IOError):
             return []
     return []
 
 
+def scrub_legacy_connection_files() -> dict[str, int]:
+    """Remove plaintext credentials from the app's legacy connection files.
+
+    Older releases kept cloud connections in .settings/*.json, sometimes with
+    keys or secrets inline. Rewrite them with metadata and governed references
+    only, fold the Azure file into the main file, then delete the Azure file.
+    Returns counts for logging and tests. Idempotent.
+    """
+    result = {"files_rewritten": 0, "files_deleted": 0, "credentials_removed": 0}
+    merged: list[dict] = []
+    for path in (CLOUD_CONNECTIONS_FILE, AZURE_CONNECTIONS_FILE):
+        if not os.path.exists(path):
+            continue
+        try:
+            with open(path) as f:
+                items = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            items = []
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict):
+                continue
+            if path == AZURE_CONNECTIONS_FILE:
+                item.setdefault("provider", "azure")
+            clean = _sanitize_connection(item)
+            if {k: v for k, v in clean.items() if k != "requires_secret_reconfiguration"} != {
+                k: v for k, v in item.items() if k != "requires_secret_reconfiguration"
+            }:
+                result["credentials_removed"] += 1
+            merged.append(clean)
+    if os.path.exists(CLOUD_CONNECTIONS_FILE) or os.path.exists(AZURE_CONNECTIONS_FILE):
+        os.makedirs(SETTINGS_DIR, exist_ok=True)
+        with open(CLOUD_CONNECTIONS_FILE, "w") as f:
+            json.dump(merged, f, indent=2)
+        result["files_rewritten"] += 1
+    if os.path.exists(AZURE_CONNECTIONS_FILE):
+        os.remove(AZURE_CONNECTIONS_FILE)
+        result["files_deleted"] += 1
+    return result
+
+
 def _save_connections_to_file(connections: list[dict]) -> None:
     os.makedirs(SETTINGS_DIR, exist_ok=True)
     with open(CLOUD_CONNECTIONS_FILE, "w") as f:
-        json.dump(connections, f, indent=2)
+        json.dump([_sanitize_connection(item) for item in connections], f, indent=2)
 
 
 def _save_connections(connections: list[dict]) -> None:
@@ -678,15 +759,8 @@ def _save_connections(connections: list[dict]) -> None:
 
 
 def _mask_connection(conn: dict) -> dict:
-    """Mask sensitive fields in a connection for API response."""
-    masked = dict(conn)
-    for secret_field in ("client_secret", "secret_access_key", "service_account_key"):
-        val = masked.get(secret_field)
-        if val and len(val) > 4:
-            masked[secret_field] = "***" + val[-4:]
-        elif val:
-            masked[secret_field] = "****"
-    return masked
+    """Return a credential-free connection projection."""
+    return _sanitize_connection(conn)
 
 
 def _get_git_sha() -> str:
@@ -2205,20 +2279,20 @@ async def create_cloud_connection(request: Request, conn: CloudConnectionCreate)
             "tenant_id": conn.tenant_id,
             "subscription_id": conn.subscription_id,
             "client_id": conn.client_id,
-            "client_secret": conn.client_secret,
         })
     elif conn.provider == "aws":
         new_conn.update({
             "aws_account_id": conn.aws_account_id,
-            "access_key_id": conn.access_key_id,
-            "secret_access_key": conn.secret_access_key,
             "region": conn.region,
         })
     elif conn.provider == "gcp":
         new_conn.update({
             "project_id": conn.project_id,
-            "service_account_key": conn.service_account_key,
         })
+    new_conn["secret_refs"] = {
+        purpose: ref.model_dump()
+        for purpose, ref in conn.secret_refs.items()
+    }
 
     connections.append(new_conn)
     try:
@@ -2270,99 +2344,185 @@ async def delete_azure_connection(request: Request, connection_id: str):
 # ── Webhook Settings ─────────────────────────────────────────────────────
 
 class WebhookSettings(BaseModel):
-    slack_webhook_url: str = ""
+    model_config = ConfigDict(extra="forbid")
+
+    secret_ref: GovernedSecretRef
 
 
 def _load_webhook_settings() -> dict:
-    """Load webhook settings — Lakebase first, then UC Delta, then local file."""
+    """Load only a governed secret reference; never load persisted plaintext."""
     try:
         from backend.db import lb_get_config
         cfg = lb_get_config("webhook_settings")
-        if isinstance(cfg, dict) and cfg.get("slack_webhook_url"):
-            return {"slack_webhook_url": cfg.get("slack_webhook_url") or ""}
+        if isinstance(cfg, dict) and isinstance(cfg.get("secret_ref"), dict):
+            return {"secret_ref": cfg["secret_ref"]}
+        if isinstance(cfg, dict) and cfg.get("requires_secret_reconfiguration"):
+            return {"requires_secret_reconfiguration": True}
     except Exception as e:
-        logger.debug("Lakebase webhook read failed, will try UC: %s", e)
-    try:
-        from backend.db import execute_query
-        table = _config_table("app_webhook_settings")
-        rows = execute_query(f"SELECT * FROM {table} LIMIT 1", None, no_cache=True)
-        if rows:
-            return {"slack_webhook_url": rows[0].get("slack_webhook_url") or ""}
-    except Exception as e:
-        if _table_missing(e):
-            logger.debug("Could not load webhook settings from Delta table (not yet created): %s", e)
-        else:
-            logger.warning(f"Could not load webhook settings from Delta table: {e}")
-
-    # Fallback: file
-    if os.path.exists(WEBHOOK_SETTINGS_FILE):
-        try:
-            with open(WEBHOOK_SETTINGS_FILE) as f:
-                data = json.load(f)
-            if data.get("slack_webhook_url"):
-                try:
-                    _save_webhook_to_table(data)
-                    logger.info("Migrated webhook settings from file to Delta table")
-                except Exception as e:
-                    logger.warning(f"Could not migrate webhook settings to Delta: {e}")
-            return data
-        except (json.JSONDecodeError, IOError):
-            pass
+        logger.warning("Could not load governed webhook reference: %s", e)
     return {}
 
 
 def _save_webhook_to_table(settings: dict) -> None:
-    """Persist webhook settings. Lakebase app_config primary; UC Delta dual-write."""
-    try:
-        from backend.db import lakebase_available, lb_set_config
-        if lakebase_available():
-            lb_set_config("webhook_settings", {"slack_webhook_url": settings.get("slack_webhook_url") or ""})
-    except Exception as e:
-        logger.warning("Could not save webhook settings to Lakebase (non-fatal): %s", e)
-    try:
-        from backend.db import execute_write
-        _ensure_webhook_table()
-        table = _config_table("app_webhook_settings")
-        execute_write(f"DELETE FROM {table}", None)
-        execute_write(
-            f"INSERT INTO {table} (slack_webhook_url, updated_at) "
-            f"VALUES (:url, current_timestamp())",
-            {"url": settings.get("slack_webhook_url") or ""},
-        )
-    except Exception as e:
-        logger.debug("UC dual-write of webhook settings skipped/failed (non-fatal): %s", e)
+    """Persist only the Databricks secret scope/key reference."""
+    from backend.db import lakebase_available, lb_set_config_strict
+
+    secret_ref = settings.get("secret_ref")
+    if not lakebase_available() or not isinstance(secret_ref, dict):
+        raise RuntimeError("Lakebase and a governed secret reference are required")
+    validated = GovernedSecretRef.model_validate(secret_ref)
+    lb_set_config_strict("webhook_settings", {"secret_ref": validated.model_dump()})
 
 
 def _save_webhook_settings(settings: dict) -> None:
-    """Save webhook settings to Delta table (primary) and file (dev fallback)."""
+    _save_webhook_to_table(settings)
+
+
+_SLACK_WEBHOOK_PATH = re.compile(
+    r"^/services/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$"
+)
+
+
+def _validate_slack_webhook_url(url: str, *, resolver=socket.getaddrinfo) -> str:
+    """Allow only public HTTPS Slack webhook destinations."""
+
+    parsed = urlsplit(str(url or "").strip())
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != "hooks.slack.com"
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or parsed.port not in (None, 443)
+        or not _SLACK_WEBHOOK_PATH.fullmatch(parsed.path)
+    ):
+        raise ValueError("Secret must contain a valid HTTPS hooks.slack.com webhook")
+    addresses = {
+        item[4][0]
+        for item in resolver(parsed.hostname, 443, type=socket.SOCK_STREAM)
+        if item and len(item) > 4 and item[4]
+    }
+    if not addresses or any(not ipaddress.ip_address(address).is_global for address in addresses):
+        raise ValueError("Slack webhook DNS must resolve only to public addresses")
+    return parsed.geturl()
+
+
+def _slack_destination(url: str, *, resolver=socket.getaddrinfo) -> tuple[str, str]:
+    """Validate a Slack webhook and return (url, address) to connect to.
+
+    The address comes from the same DNS answer that passed validation, so the
+    connection cannot be re-pointed at a private address between check and use.
+    """
+    answers: list[str] = []
+
+    def recording_resolver(*args, **kwargs):
+        result = resolver(*args, **kwargs)
+        answers.extend(item[4][0] for item in result if item and len(item) > 4 and item[4])
+        return result
+
+    validated = _validate_slack_webhook_url(url, resolver=recording_resolver)
+    return validated, sorted(set(answers))[0]
+
+
+class _PinnedHTTPSConnection(HTTPSConnection):
+    """HTTPS to a pre-validated address with TLS verified for the original host."""
+
+    def __init__(self, host: str, address: str, **kwargs):
+        super().__init__(host, **kwargs)
+        self._pinned_address = address
+
+    def connect(self):  # noqa: D401 - http.client hook
+        sock = socket.create_connection((self._pinned_address, self.port or 443), self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+def _resolve_secret(ref: dict) -> str:
+    from backend.db import get_workspace_client
+
+    validated = GovernedSecretRef.model_validate(ref)
+    response = get_workspace_client().secrets.get_secret(
+        scope=validated.scope,
+        key=validated.key,
+    )
+    raw = getattr(response, "value", None)
+    if isinstance(raw, bytes):
+        return raw.decode()
+    value = str(raw or "")
+    if value.startswith("https://"):
+        return value
     try:
-        _save_webhook_to_table(settings)
-    except Exception as e:
-        logger.warning(f"Could not save webhook settings to Delta table: {e}")
-    os.makedirs(SETTINGS_DIR, exist_ok=True)
-    with open(WEBHOOK_SETTINGS_FILE, "w") as f:
-        json.dump(settings, f, indent=2)
+        return base64.b64decode(value, validate=True).decode()
+    except Exception as exc:
+        raise ValueError("Governed Slack secret could not be decoded") from exc
+
+
+def _resolved_slack_webhook_url() -> str:
+    settings = _load_webhook_settings()
+    ref = settings.get("secret_ref")
+    if not isinstance(ref, dict):
+        return ""
+    return _validate_slack_webhook_url(_resolve_secret(ref))
+
+
+def _post_slack(url: str, payload: dict, *, resolver=socket.getaddrinfo) -> int:
+    """Send to a validated Slack URL without logging its secret request path.
+
+    Redirects are never followed (http.client does not follow them).
+    """
+    url, address = _slack_destination(url, resolver=resolver)
+    parsed = urlsplit(url)
+    connection = _PinnedHTTPSConnection(parsed.hostname, address, timeout=10)
+    try:
+        connection.request(
+            "POST",
+            parsed.path,
+            body=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        return connection.getresponse().status
+    finally:
+        connection.close()
 
 
 @router.get("/webhook")
 async def get_webhook_settings() -> dict[str, Any]:
-    """Get current webhook settings."""
+    """Return reference status without exposing the secret value."""
     settings = _load_webhook_settings()
-    # Mask the URL for security
-    url = settings.get("slack_webhook_url", "")
-    masked = ""
-    if url:
-        # Only show scheme+host to confirm it's configured without exposing path tokens
-        masked = "https://hooks.slack.com/services/****" if "hooks.slack.com" in url else "****"
-    return {"slack_webhook_url": masked, "configured": bool(url)}
+    return {
+        "configured": isinstance(settings.get("secret_ref"), dict),
+        "secret_ref": settings.get("secret_ref"),
+        "requires_secret_reconfiguration": bool(
+            settings.get("requires_secret_reconfiguration")
+        ),
+    }
+
+
+def _validate_and_save_webhook_ref(ref: dict) -> None:
+    try:
+        ref = GovernedSecretRef.model_validate(ref).model_dump()
+        _validate_slack_webhook_url(_resolve_secret(ref))
+    except Exception as exc:
+        logger.warning("Slack secret validation failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=422,
+            detail="Use an app-readable secret containing a valid Slack webhook.",
+        ) from None
+    try:
+        _save_webhook_settings({"secret_ref": ref})
+    except Exception as exc:
+        logger.warning("Slack secret reference save failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=503, detail="Could not save the Slack secret reference."
+        ) from None
 
 
 @router.post("/webhook")
 async def save_webhook_settings(request: Request, settings: WebhookSettings) -> dict[str, Any]:
-    """Save webhook settings."""
+    """Validate and save a Databricks secret reference."""
     _require_admin(request)
-    _save_webhook_settings({"slack_webhook_url": settings.slack_webhook_url})
-    logger.info("Webhook settings updated")
+    await asyncio.to_thread(_validate_and_save_webhook_ref, settings.secret_ref.model_dump())
+    logger.info("Governed Slack webhook reference updated")
     return {"status": "saved"}
 
 
@@ -2370,33 +2530,26 @@ async def save_webhook_settings(request: Request, settings: WebhookSettings) -> 
 async def test_webhook(request: Request) -> dict[str, Any]:
     """Send a test message to the configured Slack webhook."""
     _require_admin(request)
-    settings = _load_webhook_settings()
-    url = settings.get("slack_webhook_url", "")
-    if not url:
-        return {"success": False, "error": "No webhook URL configured"}
 
     payload = {
         "text": "Cost Observability & Control - Test notification. Your webhook is working!"
     }
     try:
-        async with httpx.AsyncClient() as client:
-            resp = await client.post(url, json=payload, timeout=10)
-            if resp.status_code == 200:
-                return {"success": True, "message": "Test message sent"}
-            return {"success": False, "error": f"Slack returned status {resp.status_code}"}
-    except Exception as e:
-        logger.error(f"Webhook test failed: {e}")
-        return {"success": False, "error": str(e)}
+        url = _resolved_slack_webhook_url()
+        if not url:
+            return {"success": False, "error": "No webhook URL configured"}
+        status = await asyncio.to_thread(_post_slack, url, payload)
+        if status == 200:
+            return {"success": True, "message": "Test message sent"}
+        return {"success": False, "error": f"Slack returned status {status}"}
+    except Exception as exc:
+        logger.warning("Webhook test failed (%s)", type(exc).__name__)
+        return {"success": False, "error": "Slack webhook request failed"}
 
 
 @router.post("/webhook/send-alert", dependencies=[Depends(require_admin)])
 async def send_webhook_alert(alert_data: dict[str, Any]) -> dict[str, Any]:
     """Send an alert notification to the configured Slack webhook."""
-    settings = _load_webhook_settings()
-    url = settings.get("slack_webhook_url", "")
-    if not url:
-        return {"success": False, "error": "No webhook URL configured"}
-
     # Format alert message
     alert_type = alert_data.get("alert_type", "alert")
     usage_date = alert_data.get("usage_date", "unknown")
@@ -2413,14 +2566,16 @@ async def send_webhook_alert(alert_data: dict[str, Any]) -> dict[str, Any]:
 
     payload = {"text": text}
     try:
-        async with httpx.AsyncClient() as client:
-            resp = await client.post(url, json=payload, timeout=10)
-            if resp.status_code == 200:
-                return {"success": True}
-            return {"success": False, "error": f"Slack returned status {resp.status_code}"}
-    except Exception as e:
-        logger.error(f"Webhook alert failed: {e}")
-        return {"success": False, "error": str(e)}
+        url = _resolved_slack_webhook_url()
+        if not url:
+            return {"success": False, "error": "No webhook URL configured"}
+        status = await asyncio.to_thread(_post_slack, url, payload)
+        if status == 200:
+            return {"success": True}
+        return {"success": False, "error": f"Slack returned status {status}"}
+    except Exception as exc:
+        logger.warning("Webhook alert failed (%s)", type(exc).__name__)
+        return {"success": False, "error": "Slack webhook request failed"}
 
 
 @router.post("/alerts/run")
@@ -2680,35 +2835,26 @@ async def _permission_owner(perms: dict[str, Any]) -> dict[str, Any]:
 @router.get("/user-permissions")
 async def get_user_permissions(request: Request) -> dict:
     """Return the admin and consumer user lists."""
-    perms = _load_user_permissions()
+    perms = dict(_load_user_permissions())
     try:
         from backend.db import get_catalog_schema
         catalog, schema = get_catalog_schema()
         perms["table_location"] = f"{catalog}.{schema}.app_user_permissions"
     except Exception:
         perms["table_location"] = None
-    current_user = request.headers.get("X-Forwarded-Email", os.getenv("USER", "dev@local"))
-    admins = {str(email).strip().lower() for email in perms.get("admins", [])}
-    consumers = {str(email).strip().lower() for email in perms.get("consumers", [])}
-    needle = str(current_user).strip().lower()
-    if needle in admins:
-        current_role = "admin"
-    elif needle in consumers:
-        current_role = "consumer"
-    elif not admins:
-        # Fresh install: no admins configured yet — same rule as /api/user/me.
-        current_role = "admin"
+    current_user = _request_email(request)
+    if _is_admin_email(current_user, perms):
+        perms["current_role"] = "admin"
+        perms["owner"] = await _permission_owner(perms)
     else:
-        current_role = "consumer"
+        perms.update(admins=[], consumers=[], owner=None, current_role="consumer")
     from backend.routers.user import ROLE_CAPABILITIES
 
     perms["current_user"] = current_user
-    perms["current_role"] = current_role
     perms["role_capabilities"] = {
         role: dict(capabilities)
         for role, capabilities in ROLE_CAPABILITIES.items()
     }
-    perms["owner"] = await _permission_owner(perms)
     return perms
 
 
@@ -3148,44 +3294,59 @@ async def set_pricing_mode(data: dict) -> dict[str, Any]:
 # SKUs with no negotiated rate are billed at list, so they count at list (ratio 1)
 # instead of being dropped — dropping them spread the discount onto undiscounted SKUs.
 _ACCOUNT_PRICE_MULTIPLIER_SQL = """
-WITH range_usage AS (
+WITH priced_usage AS (
   SELECT
     u.sku_name,
-    u.cloud,
-    SUM(u.usage_quantity) AS total_quantity
+    u.usage_quantity AS quantity,
+    p.pricing.default AS list_price,
+    ap.account_price
   FROM system.billing.usage u
+  /* TEMPORAL_LIST_PRICE_JOIN */
+  LEFT JOIN LATERAL (
+    SELECT ranked.account_price
+    FROM (
+      SELECT
+        candidate.pricing.default AS account_price,
+        ROW_NUMBER() OVER (
+          ORDER BY candidate.price_start_time DESC,
+                   COALESCE(candidate.price_end_time, TIMESTAMP '9999-12-31 23:59:59') ASC,
+                   candidate.pricing.default ASC
+        ) AS price_rank
+      FROM system.billing.account_prices candidate
+      WHERE candidate.account_id = u.account_id
+        AND candidate.sku_name = u.sku_name
+        AND candidate.cloud = u.cloud
+        AND candidate.usage_unit = u.usage_unit
+        AND candidate.currency_code = 'USD'
+        AND candidate.pricing.default > 0
+        AND COALESCE(u.usage_start_time, CAST(u.usage_date AS TIMESTAMP)) >= candidate.price_start_time
+        AND (
+          candidate.price_end_time IS NULL
+          OR COALESCE(u.usage_start_time, CAST(u.usage_date AS TIMESTAMP)) < candidate.price_end_time
+        )
+    ) ranked
+    WHERE ranked.price_rank = 1
+  ) ap ON TRUE
   WHERE u.usage_date BETWEEN :start_date AND :end_date
     AND u.usage_quantity > 0
     {workspace_filter}
-  GROUP BY u.sku_name, u.cloud
-),
-current_account_prices AS (
-  SELECT sku_name, cloud, currency_code, MIN(pricing.default) AS account_price
-  FROM system.billing.account_prices
-  WHERE (price_end_time IS NULL OR price_end_time > CURRENT_TIMESTAMP)
-    AND pricing.default > 0
-  GROUP BY sku_name, cloud, currency_code
 ),
 price_comparison AS (
   SELECT
-    ru.sku_name,
-    ru.total_quantity,
-    lp.pricing.default AS list_price,
-    COALESCE(ap.account_price, lp.pricing.default) AS account_price,
-    ap.sku_name IS NOT NULL AS has_account_price
-  FROM range_usage ru
-  JOIN system.billing.list_prices lp
-    ON ru.sku_name = lp.sku_name AND ru.cloud = lp.cloud AND lp.price_end_time IS NULL
-  LEFT JOIN current_account_prices ap
-    ON ru.sku_name = ap.sku_name AND ru.cloud = ap.cloud AND lp.currency_code = ap.currency_code
-  WHERE lp.pricing.default > 0
+    sku_name,
+    quantity,
+    list_price,
+    COALESCE(account_price, list_price) AS account_price,
+    account_price IS NOT NULL AS has_account_price
+  FROM priced_usage
+  WHERE list_price > 0
 )
 SELECT
-  SUM(total_quantity * account_price) / NULLIF(SUM(total_quantity * list_price), 0) AS multiplier,
+  SUM(quantity * account_price) / NULLIF(SUM(quantity * list_price), 0) AS multiplier,
   COUNT(DISTINCT CASE WHEN has_account_price THEN sku_name END) AS sku_count,
   COUNT(DISTINCT sku_name) AS priced_sku_count,
-  SUM(total_quantity * list_price)   AS weighted_list_spend,
-  SUM(total_quantity * account_price) AS weighted_account_spend
+  SUM(quantity * list_price)   AS weighted_list_spend,
+  SUM(quantity * account_price) AS weighted_account_spend
 FROM price_comparison
 """
 
@@ -3286,6 +3447,8 @@ _APP_SETTINGS_DEFAULTS: dict = {
     "enable_mv_share_runbook": True,
     "feedback_slack_url": "",
     "enable_accuracy_checks": False,
+    "mask_identities": False,
+    "mask_query_text": False,
     "tab_visibility": _DEFAULT_TAB_VISIBILITY,
 }
 
@@ -3338,10 +3501,14 @@ def save_app_settings(partial: dict) -> dict:
     clean = {k: v for k, v in (partial or {}).items() if k in _APP_SETTINGS_ALLOWED}
     merged = {**current, **clean}
     try:
-        from backend.db import lb_set_config
-        lb_set_config("app_settings", merged)
+        from backend.db import lb_patch_config
+        merged = {**_APP_SETTINGS_DEFAULTS, **lb_patch_config("app_settings", merged, clean)}
     except Exception as e:
         logger.warning("Could not persist app_settings to Lakebase: %s", e)
+        if {"mask_identities", "mask_query_text"} & clean.keys():
+            raise HTTPException(
+                status_code=503, detail="Privacy settings could not be saved to Lakebase. Retry when it is available."
+            ) from e
     try:
         from backend.db import execute_write
         _ensure_app_settings_table()
@@ -3365,6 +3532,12 @@ def save_app_settings(partial: dict) -> dict:
         invalidate_feedback_settings_cache()
     except Exception:
         logger.debug("Feedback settings cache invalidation skipped")
+    try:
+        from backend.privacy import reset_masking_config_cache
+
+        reset_masking_config_cache()
+    except Exception:
+        logger.debug("Privacy settings cache invalidation skipped")
     return merged
 
 
@@ -3389,7 +3562,7 @@ def anomaly_spike_threshold() -> float:
 
 def _is_admin(request: Request) -> bool:
     """Non-raising admin check (mirrors _require_admin's rule)."""
-    email = request.headers.get("X-Forwarded-Email", os.getenv("USER", "dev@local"))
+    email = _request_email(request)
     return _is_admin_email(email, _load_user_permissions())
 
 
@@ -3424,9 +3597,14 @@ def _capabilities(request: Request) -> dict:
 
 def _webhook_masked() -> dict:
     settings = _load_webhook_settings()
-    url = settings.get("slack_webhook_url", "")
-    masked = ("https://hooks.slack.com/services/****" if "hooks.slack.com" in url else "****") if url else None
-    return {"configured": bool(url), "masked_url": masked}
+    ref = settings.get("secret_ref")
+    return {
+        "configured": isinstance(ref, dict),
+        "secret_ref": ref,
+        "requires_secret_reconfiguration": bool(
+            settings.get("requires_secret_reconfiguration")
+        ),
+    }
 
 
 def _settings_snapshot(request: Request) -> dict:
@@ -3455,6 +3633,8 @@ def _settings_snapshot(request: Request) -> dict:
             "exp_debugger_link": bool(app.get("exp_debugger_link", False)),
             "enable_architecture_view": bool(app.get("enable_architecture_view", True)),
             "enable_mv_share_runbook": bool(app.get("enable_mv_share_runbook", True)),
+            "mask_identities": bool(app.get("mask_identities", False)),
+            "mask_query_text": bool(app.get("mask_query_text", False)),
         },
         "capabilities": _capabilities(request),
     }
@@ -3491,6 +3671,8 @@ async def put_unified_settings(request: Request) -> dict:
                 "exp_debugger_link",
                 "enable_architecture_view",
                 "enable_mv_share_runbook",
+                "mask_identities",
+                "mask_query_text",
             ):
                 if k in exp:
                     app_partial[k] = bool(exp[k])
@@ -3518,8 +3700,8 @@ async def put_unified_settings(request: Request) -> dict:
             save_app_settings(app_partial)
 
         webhook = body.get("webhook")
-        if isinstance(webhook, dict) and webhook.get("slack_webhook_url"):
-            _save_webhook_settings({"slack_webhook_url": webhook["slack_webhook_url"]})
+        if isinstance(webhook, dict) and isinstance(webhook.get("secret_ref"), dict):
+            _validate_and_save_webhook_ref(webhook["secret_ref"])
 
         pricing = body.get("pricing")
         if isinstance(pricing, dict) and "use_account_prices" in pricing:

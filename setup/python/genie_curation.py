@@ -18,6 +18,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List
 
+from pricing_sql import apply_temporal_list_price_joins
+
 # ---------------------------------------------------------------------------
 # Data sources — the four-table spine.
 # ---------------------------------------------------------------------------
@@ -44,7 +46,13 @@ You are a cost analyst answering Databricks cost questions over the following fo
   - system.access.workspaces_latest
 
 **Time-aware price joins.**
-When joining system.billing.usage to system.billing.list_prices, always match on sku_name AND cloud, and require p.price_end_time IS NULL to pick up the currently active price. When negotiated prices matter, prefer system.billing.account_prices — it uses the same join keys plus effective/end dates.
+When joining system.billing.usage to system.billing.list_prices, match account_id,
+sku_name, cloud, usage_unit, and USD currency. Select the single price interval
+where usage_start_time (or usage_date when missing) is greater than or equal to
+price_start_time and strictly less than price_end_time; a null price_end_time is
+open-ended. Never apply the currently active price to historical usage. When
+negotiated prices matter, prefer system.billing.account_prices with the same
+effective-date rule.
 
 **Time grain.**
 Use usage_date for daily grain, DATE_TRUNC('month', usage_date) for monthly. Do not use usage_start_time / usage_end_time except when the question is explicitly about intra-day timing (rare — usually not what people mean by "when did we spend").
@@ -230,6 +238,15 @@ WHERE u.usage_date BETWEEN DATE_TRUNC('month', CURRENT_DATE() - INTERVAL 1 MONTH
 """,
         note="Genie total split into charged vs free-tier by usage_type. Same convention the Genie tab uses (V2.1_SPEC §5.2).",
     ),
+]
+
+EXAMPLE_QUERIES = [
+    ExampleQuery(
+        question=example.question,
+        sql=apply_temporal_list_price_joins(example.sql),
+        note=example.note,
+    )
+    for example in EXAMPLE_QUERIES
 ]
 
 

@@ -12,6 +12,7 @@ from shared_setup_lib import (  # noqa: E402
     _gold_lookback_days,
     _grant_app_sp_uc_privileges,
     _grant_pg_schema_to_role,
+    _grant_setup_state_to_role,
     _require_successful_lakebase_sync,
     _verify_lakebase_has_gold,
     _verify_sp_can_read_gold,
@@ -248,3 +249,27 @@ def test_lakebase_gold_schema_grants_cover_app_role():
     assert 'GRANT USAGE, CREATE ON SCHEMA "cost_obs_gold" TO "sp-uuid"' in joined
     assert 'ON ALL TABLES IN SCHEMA "cost_obs_gold"' in joined
     assert 'IN SCHEMA "cost_obs_gold"' in joined
+
+
+def test_app_role_can_read_and_record_setup_state():
+    seen = []
+
+    class _Cur:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, *args):
+            seen.append(sql)
+
+    class _Conn:
+        def cursor(self):
+            return _Cur()
+
+    _grant_setup_state_to_role(_Conn(), "sp-uuid")
+    joined = "\n".join(seen)
+    assert "CREATE TABLE IF NOT EXISTS public.setup_state" in joined
+    assert 'GRANT USAGE ON SCHEMA public TO "sp-uuid"' in joined
+    assert 'GRANT SELECT, INSERT, UPDATE ON public.setup_state TO "sp-uuid"' in joined

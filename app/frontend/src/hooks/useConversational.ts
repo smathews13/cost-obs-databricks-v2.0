@@ -1,10 +1,18 @@
 import { useCallback, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
+export interface ResultScope {
+  kind: string;
+  principal: string;
+  identity?: string | null;
+  summary: string;
+}
+
 export interface ConversationalStatus {
   configured: boolean;
   space_id?: string;
   reason?: string;
+  scope?: ResultScope;
 }
 
 export interface ConversationalResponse {

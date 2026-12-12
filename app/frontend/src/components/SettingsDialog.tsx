@@ -42,6 +42,8 @@ interface UnifiedSettings {
     exp_debugger_link?: boolean;
     enable_architecture_view?: boolean;
     enable_mv_share_runbook?: boolean;
+    mask_identities?: boolean;
+    mask_query_text?: boolean;
   };
   capabilities?: SettingsCapabilities;
 }
@@ -74,13 +76,14 @@ function SettingsShell({ onClose, onTabVisibilityChange, onSettingsChange, tabVi
   const [localSettings, setLocalSettings] = useState<AppSettings>(appSettings);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [privacyEdits, setPrivacyEdits] = useState<Partial<Pick<AppSettings, "maskIdentities" | "maskQueryText">>>({});
 
-  const { data: permissions } = useQuery<{ admins: string[]; current_user?: string | null }>({
+  const { data: permissions } = useQuery<{ current_role?: string }>({
     queryKey: ["user-permissions"],
     queryFn: () => fetch("/api/settings/user-permissions").then(r => { if (!r.ok) throw new Error(); return r.json(); }),
     staleTime: 60 * 1000,
   });
-  const isAdmin = !permissions || !permissions.admins?.length || (!!permissions.current_user && permissions.admins.includes(permissions.current_user));
+  const isAdmin = permissions?.current_role === "admin";
 
   const { data: appConfig } = useQuery<import("./settings/SettingsConfig").AppConfigInfo>({
     queryKey: ["app-config"],
@@ -127,6 +130,8 @@ function SettingsShell({ onClose, onTabVisibilityChange, onSettingsChange, tabVi
       expDebuggerLink: unified.experimental?.exp_debugger_link ?? prev.expDebuggerLink,
       enableArchitectureView: unified.experimental?.enable_architecture_view ?? prev.enableArchitectureView,
       enableMvShareRunbook: unified.experimental?.enable_mv_share_runbook ?? prev.enableMvShareRunbook,
+      maskIdentities: unified.experimental?.mask_identities ?? prev.maskIdentities,
+      maskQueryText: unified.experimental?.mask_query_text ?? prev.maskQueryText,
     }));
     const savedTabs = unified.tab_visibility;
     if (savedTabs) {
@@ -179,6 +184,9 @@ function SettingsShell({ onClose, onTabVisibilityChange, onSettingsChange, tabVi
 
   const updateSetting = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
     setLocalSettings((prev) => ({ ...prev, [key]: value }));
+    if (key === "maskIdentities" || key === "maskQueryText") {
+      setPrivacyEdits((prev) => ({ ...prev, [key]: value }));
+    }
     setDirty(true);
   };
   const toggleTab = (key: keyof TabVisibility) => {
@@ -199,11 +207,20 @@ function SettingsShell({ onClose, onTabVisibilityChange, onSettingsChange, tabVi
       const firstVisible = firstVisibleDashboardTab(localVisibility);
       settings = { ...localSettings, defaultLandingTab: firstVisible };
     }
-    saveAppSettings(settings);
-    saveTabVisibility(localVisibility);
-    onSettingsChange(settings);
-    onTabVisibilityChange(localVisibility);
-    setLocalSettings(settings);
+    const accept = () => {
+      saveAppSettings(settings);
+      saveTabVisibility(localVisibility);
+      onSettingsChange(settings);
+      onTabVisibilityChange(localVisibility);
+      setLocalSettings(settings);
+      setPrivacyEdits({});
+      setDirty(false);
+      toast(landingHidden ? "Settings saved — landing tab reset to first visible" : "Settings saved");
+    };
+    if (!isAdmin) {
+      accept();
+      return;
+    }
     setSaving(true);
     // One Save = one PUT to the unified aggregator, which dispatches each sub-object
     // to its domain store (app_settings / alert-thresholds / webhook). Price basis and
@@ -226,24 +243,44 @@ function SettingsShell({ onClose, onTabVisibilityChange, onSettingsChange, tabVi
         exp_debugger_link: settings.expDebuggerLink,
         enable_architecture_view: settings.enableArchitectureView,
         enable_mv_share_runbook: settings.enableMvShareRunbook,
+        ...(privacyEdits.maskIdentities !== undefined && { mask_identities: privacyEdits.maskIdentities }),
+        ...(privacyEdits.maskQueryText !== undefined && { mask_query_text: privacyEdits.maskQueryText }),
       },
     };
-    if (settings.slackWebhookUrl && settings.slackWebhookUrl !== appSettings.slackWebhookUrl) {
-      body.webhook = { slack_webhook_url: settings.slackWebhookUrl };
+    if (
+      settings.slackSecretScope
+      && settings.slackSecretKey
+      && (
+        settings.slackSecretScope !== appSettings.slackSecretScope
+        || settings.slackSecretKey !== appSettings.slackSecretKey
+      )
+    ) {
+      body.webhook = {
+        secret_ref: {
+          scope: settings.slackSecretScope,
+          key: settings.slackSecretKey,
+        },
+      };
     }
     fetch("/api/settings", {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body), signal: AbortSignal.timeout(10000),
-    }).then(() => rqClient.invalidateQueries({ queryKey: ["unified-settings"] })).catch(() => {}).finally(() => {
-      setSaving(false);
-      setDirty(false);
-      toast(landingHidden ? "Settings saved — landing tab reset to first visible" : "Settings saved");
-    });
+    }).then((response) => {
+      if (!response.ok) throw new Error("Settings update rejected");
+      accept();
+      void rqClient.invalidateQueries({ queryKey: ["unified-settings"] });
+    }).catch(() => toast("Couldn't save settings. Try again."))
+      .finally(() => setSaving(false));
   };
 
   const handleReset = () => {
     if (!window.confirm("Reset all settings to defaults?")) return;
-    const d = DEFAULT_APP_SETTINGS;
+    const d = {
+      ...DEFAULT_APP_SETTINGS,
+      maskIdentities: unified?.experimental?.mask_identities ?? appSettings.maskIdentities,
+      maskQueryText: unified?.experimental?.mask_query_text ?? appSettings.maskQueryText,
+    };
+    setPrivacyEdits({});
     setLocalSettings({ ...d });
     setLocalVisibility({ ...DEFAULT_VISIBILITY });
     saveAppSettings({ ...d });

@@ -43,15 +43,26 @@ variables:
       Lakebase in the background. "off" serves warehouse aggregates only.
     default: on
   genie_space_id:
-    description: Genie space ID (optional — leave empty to skip Genie seeding)
+    description: Existing Genie space ID (optional when Genie setup is enabled)
     default: ""
+  enable_genie:
+    description: Run and strictly verify Genie space curation during setup
+    default: false
+  enable_usage_policy:
+    description: Create and verify the account serverless usage policy during setup
+    default: false
+  usage_policy_name:
+    description: Account budget policy name used for cost attribution
+    default: cost-observability
   ai_gateway_usage_table:
     description: >
       Admin-managed derived table for Unity Gateway usage data.
       Must be created by an account admin from system.ai_gateway.usage and refreshed
       by a scheduled job.  Format: catalog.schema.table_name
       Example: main.cost_obs.ai_gateway_usage_shared
-    default: ""
+      Leave unset or use 'disabled' if the source is not connected.
+    # Bundle app deployment rejects an environment variable with an empty value.
+    default: disabled
   databricks_account_id:
     description: >
       Databricks account UUID. Required for account-level APIs (budgets, usage policies).
@@ -71,6 +82,7 @@ sync:
   paths:
     - .
     - ../setup
+    - ../migrations
     # app/ is a sibling of bundle/, so it must be synced explicitly for the
     # app resource's source_code_path (../../app -> .../files/app) to exist.
     # Without this the app deploy fails: "Invalid source code path … does not exist".

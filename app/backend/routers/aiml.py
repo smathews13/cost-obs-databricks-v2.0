@@ -14,6 +14,7 @@ from backend import cache_ttls
 from backend import workspace_filter as wf
 from backend.db import (
     bundle_cache_key,
+    capture_dashboard_scope,
     delta_cache_get,
     delta_cache_put,
     execute_queries_parallel,
@@ -1359,8 +1360,8 @@ async def get_aiml_dashboard_bundle(
         if _dkey not in _aiml_bundle_inflight:
             _aiml_bundle_inflight.add(_dkey)
             threading.Thread(
-                target=_compute_aiml_bundle,
-                args=(params, id_list, ws_clause, _dkey),
+                target=capture_dashboard_scope().run,
+                args=(_compute_aiml_bundle, params, id_list, ws_clause, _dkey),
                 daemon=True,
                 name="aiml-bundle-bg",
             ).start()

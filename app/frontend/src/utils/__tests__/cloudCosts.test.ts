@@ -6,10 +6,20 @@ describe("applyInfraPricing", () => {
     const priced = applyInfraPricing({
       cloud: "AWS",
       cloud_display_name: "AWS",
-      clusters: [],
+      clusters: [{
+        cluster_id: "c1",
+        cluster_name: "cluster",
+        driver_instance_type: "m5.xlarge",
+        worker_instance_type: "m5.xlarge",
+        cluster_source: "UI",
+        total_dbus: 10,
+        databricks_spend: 40,
+        days_active: 1,
+        percentage: 100,
+      }],
       instance_families: [],
-      total_estimated_cost: 40,
-      total_dbu_hours: 10,
+      total_databricks_spend: 40,
+      total_dbus: 10,
       billing_summary: {
         total_cost: 100,
         avg_cost_per_cluster: 25,
@@ -22,7 +32,8 @@ describe("applyInfraPricing", () => {
 
     expect(priced?.billing_summary?.total_cost).toBe(80);
     expect(priced?.billing_summary?.avg_cost_per_cluster).toBe(20);
-    expect(priced?.total_estimated_cost).toBe(40);
+    expect(priced?.total_databricks_spend).toBe(32);
+    expect(priced?.clusters[0].databricks_spend).toBe(32);
     expect(applyInfraPricing(priced, 1)).toBe(priced);
   });
 });

@@ -20,6 +20,7 @@ from backend import cache_ttls
 from backend import workspace_filter as wf
 from backend.db import (
     bundle_cache_key,
+    capture_dashboard_scope,
     delta_cache_get,
     delta_cache_put,
     execute_queries_parallel,
@@ -56,6 +57,9 @@ def _resolve_url(url: str | None, host: str) -> str | None:
 
 def _build_queries(table_name: str) -> dict[str, str]:
     """Return SQL templates parameterized by table name."""
+    # Match the rollups: divide attributed spend by all recorded queries,
+    # including queries for which no individual cost was attributed.
+    avg_cost = "COALESCE(AVG(COALESCE(query_attributed_dollars_estimation, 0)), 0)"
     return {
         "check_mv": f"""
             SELECT 1
@@ -77,7 +81,7 @@ def _build_queries(table_name: str) -> dict[str, str]:
               COUNT(*) as query_count,
               SUM(query_attributed_dollars_estimation) as total_spend,
               SUM(query_attributed_dbus_estimation) as total_dbus,
-              AVG(query_attributed_dollars_estimation) as avg_cost_per_query
+              {avg_cost} as avg_cost_per_query
             FROM `{{catalog}}`.`{{schema}}`.`{table_name}`
             WHERE DATE(start_time) >= :start_date
               AND DATE(start_time) <= :end_date
@@ -143,7 +147,7 @@ def _build_queries(table_name: str) -> dict[str, str]:
               COUNT(DISTINCT warehouse_id) as unique_warehouses,
               SUM(query_attributed_dollars_estimation) as total_spend,
               SUM(query_attributed_dbus_estimation) as total_dbus,
-              AVG(query_attributed_dollars_estimation) as avg_cost_per_query,
+              {avg_cost} as avg_cost_per_query,
               (SELECT AVG(daily_avg_dur) FROM daily_dur) as avg_duration_seconds
             FROM q
         """,
@@ -1028,7 +1032,7 @@ def create_dbsql_router(table_name: str) -> APIRouter:
             }
 
         id_list = [i.strip() for i in workspace_ids.split(",") if i.strip()] if workspace_ids else None
-        _dkey = bundle_cache_key(f"dbsql:{table_name}:dashboard-bundle", start_date, end_date, id_list)
+        _dkey = bundle_cache_key(f"dbsql:{table_name}:dashboard-bundle:v2", start_date, end_date, id_list)
         if (_dcached := delta_cache_get(_dkey)) is not None:
             if isinstance(_dcached, dict) and "_error" in _dcached:
                 raise HTTPException(status_code=500, detail=_dcached.get("_error", "Bundle compute failed"))
@@ -1038,8 +1042,8 @@ def create_dbsql_router(table_name: str) -> APIRouter:
             if _dkey not in _dbsql_bundle_inflight:
                 _dbsql_bundle_inflight.add(_dkey)
                 threading.Thread(
-                    target=_compute_dbsql_bundle,
-                    args=(start_date, end_date, id_list, workspace_ids, _dkey),
+                    target=capture_dashboard_scope().run,
+                    args=(_compute_dbsql_bundle, start_date, end_date, id_list, workspace_ids, _dkey),
                     daemon=True,
                     name=f"dbsql-bundle-bg-{table_name}",
                 ).start()

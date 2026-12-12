@@ -977,18 +977,20 @@ SELECT NULLIF(cluster_id, '__na__') AS cluster_id,
   MAX(NULLIF(workspace_id, '__account__')) AS workspace_id,
   MAX(NULLIF(workspace_name, '__na__')) AS workspace_name,
   MAX(cloud) AS cloud,
-  SUM(total_dbu_hours) AS total_dbu_hours,
+  SUM(total_dbus) AS total_dbus,
+  SUM(total_spend) AS total_spend,
   COUNT(DISTINCT usage_date) AS days_active
 FROM daily_infra_cluster_spend
 WHERE usage_date BETWEEN %(start_date)s AND %(end_date)s
   {ws_filter}
 GROUP BY NULLIF(cluster_id, '__na__')
-ORDER BY total_dbu_hours DESC
+ORDER BY total_spend DESC
 LIMIT 100
 """
 
 PG_INFRA_TIMESERIES = """
-SELECT usage_date, MAX(cloud) AS cloud, SUM(total_dbu_hours) AS total_dbu_hours
+SELECT usage_date, MAX(cloud) AS cloud, SUM(total_dbus) AS total_dbus,
+  SUM(total_spend) AS total_spend
 FROM daily_infra_cluster_spend
 WHERE usage_date BETWEEN %(start_date)s AND %(end_date)s
   {ws_filter}
@@ -997,11 +999,11 @@ ORDER BY usage_date
 """
 
 PG_INFRA_SUMMARY = """
-SELECT SUM(daily_cost) AS total_cost, AVG(daily_clusters) AS avg_clusters_per_day,
-  CASE WHEN AVG(daily_clusters) > 0 THEN AVG(daily_cost / daily_clusters) ELSE 0 END AS avg_cost_per_cluster,
+SELECT SUM(daily_spend) AS total_cost, AVG(daily_clusters) AS avg_clusters_per_day,
+  CASE WHEN AVG(daily_clusters) > 0 THEN AVG(daily_spend / daily_clusters) ELSE 0 END AS avg_cost_per_cluster,
   COUNT(*) AS days_in_range
 FROM (
-  SELECT usage_date, SUM(total_dbu_hours) AS daily_cost,
+  SELECT usage_date, SUM(total_spend) AS daily_spend,
     COUNT(DISTINCT NULLIF(cluster_id, '__na__')) AS daily_clusters
   FROM daily_infra_cluster_spend
   WHERE usage_date BETWEEN %(start_date)s AND %(end_date)s
@@ -1497,7 +1499,7 @@ ORDER BY usage_date
 """
 
 PG_KPI_TREND_INFRA_DBUS = """
-SELECT usage_date AS date, SUM(total_dbu_hours) AS value
+SELECT usage_date AS date, SUM(total_dbus) AS value
 FROM daily_infra_cluster_spend
 WHERE usage_date BETWEEN %(start_date)s AND %(end_date)s
   {ws_filter}
@@ -1507,7 +1509,7 @@ ORDER BY usage_date
 
 PG_KPI_TREND_AVG_CLUSTER = """
 SELECT usage_date AS date,
-  SUM(total_dbu_hours) * 0.50 / NULLIF(COUNT(DISTINCT NULLIF(cluster_id, '__na__')), 0) AS value
+  SUM(total_spend) / NULLIF(COUNT(DISTINCT NULLIF(cluster_id, '__na__')), 0) AS value
 FROM daily_infra_cluster_spend
 WHERE usage_date BETWEEN %(start_date)s AND %(end_date)s
   {ws_filter}

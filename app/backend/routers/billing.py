@@ -14,8 +14,6 @@ from backend import cache_ttls
 from backend.cloud_pricing import (
     get_cloud_display_name,
     get_instance_family,
-    get_instance_pricing,
-    get_pricing_disclaimer,
 )
 from backend.db import (
     SourceScopeUnsupportedError,
@@ -45,6 +43,7 @@ from backend.materialized_views_extra import (
     MV_PIPELINE_OBJECTS,
     MV_SKU_BREAKDOWN,
 )
+from backend.metric_contract import NO_CLOUD_BILLING_REASON, spend_metrics
 from backend.queries import (
     ACCOUNT_INFO,
     AVG_DAILY_MODELS,
@@ -74,6 +73,7 @@ from backend.queries import (
     STICKINESS_PCT_QH,
     TOTAL_WORKSPACES_ALLTIME,
 )
+from backend.queries.pricing import apply_temporal_list_price_joins
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -374,6 +374,7 @@ async def get_billing_summary(
         "end_date": params["end_date"],
         "first_date": str(row.get("first_date")) if row.get("first_date") else None,
         "last_date": str(row.get("last_date")) if row.get("last_date") else None,
+        "metrics": spend_metrics(str(row.get("last_date")) if row.get("last_date") else params["end_date"]),
     }
 
 
@@ -773,9 +774,8 @@ async def get_infra_costs(
             "cloud_display_name": "Cloud",
             "clusters": [],
             "instance_families": [],
-            "total_estimated_cost": None,
             "total_databricks_spend": 0,
-            "total_dbu_hours": 0,
+            "total_dbus": 0,
             "start_date": params["start_date"],
             "end_date": params["end_date"],
         }
@@ -804,21 +804,17 @@ async def get_infra_costs(
                     break
 
         clusters = []
-        total_estimated_cost = 0
-        total_dbu_hours = 0
-        family_agg: dict[str, dict] = {}
+        total_databricks_spend = 0.0
+        total_dbus = 0.0
 
         for row in cluster_results:
-            dbu_hours = float(row.get("total_dbu_hours") or 0)
+            dbus = _cluster_dbus(row)
+            spend = _cluster_databricks_spend(row)
             driver_type = row.get("driver_instance_type")
             worker_type = row.get("worker_instance_type")
 
-            driver_cost = get_instance_pricing(driver_type, cloud)
-            worker_cost = get_instance_pricing(worker_type, cloud)
-            estimated_cost = dbu_hours * (driver_cost + worker_cost * 2) / 2
-
-            total_estimated_cost += estimated_cost
-            total_dbu_hours += dbu_hours
+            total_databricks_spend += spend
+            total_dbus += dbus
 
             clusters.append({
                 "cluster_id": row.get("cluster_id"),
@@ -828,39 +824,34 @@ async def get_infra_costs(
                 "cluster_source": row.get("cluster_source"),
                 "workspace_id": str(row.get("workspace_id") or ""),
                 "workspace_name": row.get("workspace_name"),
-                "total_dbu_hours": dbu_hours,
-                "estimated_cost": estimated_cost,
+                "total_dbus": dbus,
+                "databricks_spend": spend,
                 "days_active": row.get("days_active") or 0,
             })
 
-            # Aggregate instance families from cluster data — no second query needed
-            for itype in [driver_type, worker_type]:
-                if itype:
-                    family = get_instance_family(itype, cloud)
-                    days = row.get("days_active") or 0
-                    if family in family_agg:
-                        family_agg[family]["total_dbu_hours"] += dbu_hours
-                        family_agg[family]["days_active"] = max(family_agg[family]["days_active"], days)
-                    else:
-                        family_agg[family] = {"instance_family": family, "total_dbu_hours": dbu_hours, "days_active": days}
-
         for cluster in clusters:
             cluster["percentage"] = (
-                (cluster["estimated_cost"] / total_estimated_cost * 100)
-                if total_estimated_cost > 0 else 0
+                (cluster["databricks_spend"] / total_databricks_spend * 100)
+                if total_databricks_spend > 0 else 0
             )
-        instance_families = sorted(family_agg.values(), key=lambda f: f["total_dbu_hours"], reverse=True)
+        instance_families = _families_from_cluster_rows(cluster_results, cloud)
 
         return {
             "cloud": cloud,
             "cloud_display_name": get_cloud_display_name(cloud),
             "clusters": clusters,
             "instance_families": instance_families,
-            "total_estimated_cost": total_estimated_cost,
-            "total_dbu_hours": total_dbu_hours,
+            "total_databricks_spend": total_databricks_spend,
+            "total_dbus": total_dbus,
             "start_date": params["start_date"],
             "end_date": params["end_date"],
-            "disclaimer": get_pricing_disclaimer(cloud),
+            "disclaimer": (
+                "Databricks spend is billed DBU usage joined to the applicable "
+                "list price. Connect cloud billing exports for VM costs."
+            ),
+            "metrics": spend_metrics(params["end_date"]),
+            "cloud_infrastructure_cost": None,
+            "cloud_infrastructure_cost_reason": NO_CLOUD_BILLING_REASON,
         }
     except Exception as e:
         return {
@@ -868,8 +859,8 @@ async def get_infra_costs(
             "cloud_display_name": "Cloud",
             "clusters": [],
             "instance_families": [],
-            "total_estimated_cost": 0,
-            "total_dbu_hours": 0,
+            "total_databricks_spend": 0,
+            "total_dbus": 0,
             "start_date": params["start_date"],
             "end_date": params["end_date"],
             "error": f"Infrastructure cost estimation not available: {str(e)}",
@@ -927,16 +918,11 @@ async def get_infra_costs_timeseries(
 
         timeseries = []
         for row in results:
-            dbu_hours = float(row.get("total_dbu_hours") or 0)
-            # Use average pricing for timeseries (rough estimate)
-            avg_cost_per_hour = 0.50  # Reasonable average
-            estimated_cost = dbu_hours * avg_cost_per_hour
-
             timeseries.append(
                 {
                     "date": str(row.get("usage_date")),
-                    "Infrastructure Cost": estimated_cost,
-                    "total_dbu_hours": dbu_hours,
+                    "Databricks Spend": _cluster_databricks_spend(row),
+                    "total_dbus": _cluster_dbus(row),
                 }
             )
 
@@ -983,8 +969,8 @@ async def get_infra_bundle(
             "clusters": [],
             "instance_families": [],
             "timeseries": [],
-            "total_estimated_cost": None,
-            "total_dbu_hours": 0,
+            "total_databricks_spend": 0,
+            "total_dbus": 0,
             "start_date": params["start_date"],
             "end_date": params["end_date"],
         }
@@ -1028,7 +1014,9 @@ async def get_infra_bundle(
     FROM daily_stats
     """
 
-    _infra_sql = _inject_ws_filter(BILLING_INFRA_SUMMARY, _ws_clause)
+    _infra_sql = apply_temporal_list_price_joins(
+        _inject_ws_filter(BILLING_INFRA_SUMMARY, _ws_clause)
+    )
     _clusters_sql = _inject_ws_filter(INFRA_COST_ESTIMATE, _ws_clause)
     _ts_sql = _inject_ws_filter(INFRA_COST_TIMESERIES, _ws_clause)
     try:
@@ -1063,26 +1051,18 @@ async def get_infra_bundle(
                     cloud = row.get("cloud")
                     break
 
-        # --- Build clusters and instance families in one pass ---
-        # Pre-build a pricing map for all unique instance types to avoid repeated lookups
-        all_types = {row.get("driver_instance_type") for row in cluster_results} | {row.get("worker_instance_type") for row in cluster_results}
-        pricing_map = {t: get_instance_pricing(t, cloud) for t in all_types if t}
-        family_map = {t: get_instance_family(t, cloud) for t in all_types if t}
-
+        # --- Build cluster DBU/list-price spend and instance metadata ---
         clusters = []
-        total_estimated_cost = 0
-        total_dbu_hours = 0
-        family_agg: dict[str, dict] = {}
+        total_databricks_spend = 0.0
+        total_dbus = 0.0
 
         for row in cluster_results:
-            dbu_hours = float(row.get("total_dbu_hours") or 0)
+            dbus = _cluster_dbus(row)
+            spend = _cluster_databricks_spend(row)
             driver_type = row.get("driver_instance_type")
             worker_type = row.get("worker_instance_type")
-            driver_cost = pricing_map.get(driver_type, 0.0) if driver_type else 0.0
-            worker_cost = pricing_map.get(worker_type, 0.0) if worker_type else 0.0
-            estimated_cost = dbu_hours * (driver_cost + worker_cost * 2) / 2
-            total_estimated_cost += estimated_cost
-            total_dbu_hours += dbu_hours
+            total_databricks_spend += spend
+            total_dbus += dbus
             clusters.append({
                 "cluster_id": row.get("cluster_id"),
                 "cluster_name": row.get("cluster_name"),
@@ -1091,38 +1071,25 @@ async def get_infra_bundle(
                 "cluster_source": row.get("cluster_source"),
                 "workspace_id": str(row.get("workspace_id") or ""),
                 "workspace_name": row.get("workspace_name"),
-                "total_dbu_hours": dbu_hours,
-                "estimated_cost": estimated_cost,
+                "total_dbus": dbus,
+                "databricks_spend": spend,
                 "days_active": row.get("days_active") or 0,
             })
-            # Derive instance families from cluster data — no second query needed
-            for itype in [driver_type, worker_type]:
-                if itype:
-                    family = family_map.get(itype) or get_instance_family(itype, cloud)
-                    days = row.get("days_active") or 0
-                    if family in family_agg:
-                        family_agg[family]["total_dbu_hours"] += dbu_hours
-                        family_agg[family]["days_active"] = max(family_agg[family]["days_active"], days)
-                    else:
-                        family_agg[family] = {"instance_family": family, "total_dbu_hours": dbu_hours, "days_active": days}
 
         for cluster in clusters:
             cluster["percentage"] = (
-                (cluster["estimated_cost"] / total_estimated_cost * 100)
-                if total_estimated_cost > 0 else 0
+                (cluster["databricks_spend"] / total_databricks_spend * 100)
+                if total_databricks_spend > 0 else 0
             )
-        instance_families = sorted(family_agg.values(), key=lambda f: f["total_dbu_hours"], reverse=True)
+        instance_families = _families_from_cluster_rows(cluster_results, cloud)
 
         # --- Build timeseries ---
         timeseries = []
         for row in ts_results:
-            dbu_hours = float(row.get("total_dbu_hours") or 0)
-            avg_cost_per_hour = 0.50
-            estimated_cost = dbu_hours * avg_cost_per_hour
             timeseries.append({
                 "date": str(row.get("usage_date")),
-                "Infrastructure Cost": estimated_cost,
-                "total_dbu_hours": dbu_hours,
+                "Databricks Spend": _cluster_databricks_spend(row),
+                "total_dbus": _cluster_dbus(row),
             })
 
         # Extract billing-based summary (matches KPI drill-downs)
@@ -1142,12 +1109,18 @@ async def get_infra_bundle(
                 "cloud_display_name": get_cloud_display_name(cloud),
                 "clusters": clusters,
                 "instance_families": instance_families,
-                "total_estimated_cost": total_estimated_cost,
-                "total_dbu_hours": total_dbu_hours,
+                "total_databricks_spend": total_databricks_spend,
+                "total_dbus": total_dbus,
                 "billing_summary": billing_summary,
                 "start_date": params["start_date"],
                 "end_date": params["end_date"],
-                "disclaimer": get_pricing_disclaimer(cloud),
+                "disclaimer": (
+                    "Databricks spend is billed DBU usage joined to the applicable "
+                    "list price. Connect cloud billing exports for VM costs."
+                ),
+                "metrics": spend_metrics(params["end_date"]),
+                "cloud_infrastructure_cost": None,
+                "cloud_infrastructure_cost_reason": NO_CLOUD_BILLING_REASON,
             },
             "infra_timeseries": {
                 "cloud": cloud,
@@ -1174,7 +1147,7 @@ async def get_infra_bundle(
             "start_date": params["start_date"], "end_date": params["end_date"],
         }
         return {
-            "infra_costs": {**empty, "clusters": [], "instance_families": [], "total_estimated_cost": 0, "total_dbu_hours": 0, "error": str(e)},
+            "infra_costs": {**empty, "clusters": [], "instance_families": [], "total_databricks_spend": 0, "total_dbus": 0, "error": str(e)},
             "infra_timeseries": {**empty, "timeseries": [], "error": str(e)},
         }
 
@@ -1286,9 +1259,8 @@ async def get_aws_costs(
             **blocked,
             "clusters": [],
             "instance_families": [],
-            "total_estimated_cost": None,
             "total_databricks_spend": 0,
-            "total_dbu_hours": 0,
+            "total_dbus": 0,
             "start_date": params["start_date"],
             "end_date": params["end_date"],
         }
@@ -1302,14 +1274,14 @@ async def get_aws_costs(
         )
 
         clusters = []
-        total_estimated_cost = 0
-        total_dbu_hours = 0
+        total_databricks_spend = 0.0
+        total_dbus = 0.0
 
         for row in cluster_results:
-            cost = _cluster_vm_cost(row, "AWS")
-            dbu_hours = float(row.get("total_dbu_hours") or 0)
-            total_estimated_cost += cost
-            total_dbu_hours += dbu_hours
+            spend = _cluster_databricks_spend(row)
+            dbus = _cluster_dbus(row)
+            total_databricks_spend += spend
+            total_dbus += dbus
             clusters.append(
                 {
                     "cluster_id": row.get("cluster_id"),
@@ -1317,8 +1289,8 @@ async def get_aws_costs(
                     "driver_instance_type": row.get("driver_instance_type"),
                     "worker_instance_type": row.get("worker_instance_type"),
                     "cluster_source": row.get("cluster_source"),
-                    "total_dbu_hours": dbu_hours,
-                    "estimated_aws_cost": cost,
+                    "total_dbus": dbus,
+                    "databricks_spend": spend,
                     "days_active": row.get("days_active") or 0,
                 }
             )
@@ -1326,8 +1298,8 @@ async def get_aws_costs(
         # Calculate percentages
         for cluster in clusters:
             cluster["percentage"] = (
-                (cluster["estimated_aws_cost"] / total_estimated_cost * 100)
-                if total_estimated_cost > 0
+                (cluster["databricks_spend"] / total_databricks_spend * 100)
+                if total_databricks_spend > 0
                 else 0
             )
 
@@ -1336,18 +1308,21 @@ async def get_aws_costs(
         return {
             "clusters": clusters,
             "instance_families": instance_families,
-            "total_estimated_cost": total_estimated_cost,
-            "total_dbu_hours": total_dbu_hours,
+            "total_databricks_spend": total_databricks_spend,
+            "total_dbus": total_dbus,
             "start_date": params["start_date"],
             "end_date": params["end_date"],
-            "disclaimer": "AWS costs are estimated based on EC2 On-Demand pricing (US East). Actual costs may vary based on region, reserved instances, and spot pricing.",
+            "disclaimer": "Databricks spend is billed DBU usage joined to list price. Connect AWS CUR for VM costs.",
+            "metrics": spend_metrics(params["end_date"]),
+            "cloud_infrastructure_cost": None,
+            "cloud_infrastructure_cost_reason": NO_CLOUD_BILLING_REASON,
         }
     except Exception as e:
         return {
             "clusters": [],
             "instance_families": [],
-            "total_estimated_cost": 0,
-            "total_dbu_hours": 0,
+            "total_databricks_spend": 0,
+            "total_dbus": 0,
             "start_date": params["start_date"],
             "end_date": params["end_date"],
             "error": f"AWS cost estimation not available: {str(e)}",
@@ -2173,14 +2148,16 @@ def _format_interactive(results: list[dict[str, Any]] | None, params: dict[str, 
     }
 
 
-def _cluster_vm_cost(row: dict[str, Any], cloud: str = "AWS") -> float:
-    """Price a gold cluster row. Gold copies store DBU hours, not a precomputed dollar estimate."""
-    if row.get("estimated_aws_cost") is not None:
-        return float(row.get("estimated_aws_cost") or 0)
-    dbu_hours = float(row.get("total_dbu_hours") or 0)
-    driver_cost = get_instance_pricing(row.get("driver_instance_type"), cloud)
-    worker_cost = get_instance_pricing(row.get("worker_instance_type"), cloud)
-    return dbu_hours * (driver_cost + worker_cost * 2) / 2
+def _cluster_databricks_spend(row: dict[str, Any]) -> float:
+    """Return list/account-price DBU spend without inventing VM runtime."""
+
+    return float(row.get("total_spend") or row.get("databricks_spend") or 0)
+
+
+def _cluster_dbus(row: dict[str, Any]) -> float:
+    """Return billed usage quantity, including the temporary legacy column."""
+
+    return float(row.get("total_dbus") or row.get("total_dbu_hours") or 0)
 
 
 def _families_from_cluster_rows(
@@ -2192,23 +2169,27 @@ def _families_from_cluster_rows(
         return []
     family_agg: dict[str, dict[str, Any]] = {}
     for row in cluster_results:
-        dbu_hours = float(row.get("total_dbu_hours") or 0)
+        total_dbus = _cluster_dbus(row)
         days = int(row.get("days_active") or 0)
-        for itype in (row.get("driver_instance_type"), row.get("worker_instance_type")):
+        instance_types = {
+            row.get("driver_instance_type"),
+            row.get("worker_instance_type"),
+        }
+        for itype in instance_types:
             if not itype:
                 continue
             family = get_instance_family(itype, cloud)
             existing = family_agg.get(family)
             if existing:
-                existing["total_dbu_hours"] += dbu_hours
+                existing["total_dbus"] += total_dbus
                 existing["days_active"] = max(existing["days_active"], days)
             else:
                 family_agg[family] = {
                     "instance_family": family,
-                    "total_dbu_hours": dbu_hours,
+                    "total_dbus": total_dbus,
                     "days_active": days,
                 }
-    return sorted(family_agg.values(), key=lambda f: f["total_dbu_hours"], reverse=True)
+    return sorted(family_agg.values(), key=lambda f: f["total_dbus"], reverse=True)
 
 
 def _format_aws_clusters(
@@ -2218,25 +2199,25 @@ def _format_aws_clusters(
 ) -> dict[str, Any]:
     """Format AWS costs query results."""
     if not cluster_results:
-        return {"clusters": [], "instance_families": [], "total_estimated_cost": 0, "total_dbu_hours": 0,
+        return {"clusters": [], "instance_families": [], "total_databricks_spend": 0, "total_dbus": 0,
                 "start_date": params["start_date"], "end_date": params["end_date"]}
 
-    total_cost = sum(_cluster_vm_cost(row, "AWS") for row in cluster_results)
-    total_dbu_hours = sum(float(row.get("total_dbu_hours") or 0) for row in cluster_results)
+    total_spend = sum(_cluster_databricks_spend(row) for row in cluster_results)
+    total_dbus = sum(_cluster_dbus(row) for row in cluster_results)
 
     clusters = []
     for row in cluster_results:
-        cost = _cluster_vm_cost(row, "AWS")
+        spend = _cluster_databricks_spend(row)
         clusters.append({
             "cluster_id": row.get("cluster_id"),
             "cluster_name": row.get("cluster_name"),
             "driver_instance_type": row.get("driver_instance_type"),
             "worker_instance_type": row.get("worker_instance_type"),
             "cluster_source": row.get("cluster_source"),
-            "total_dbu_hours": float(row.get("total_dbu_hours") or 0),
-            "estimated_aws_cost": cost,
+            "total_dbus": _cluster_dbus(row),
+            "databricks_spend": spend,
             "days_active": int(row.get("days_active") or 0),
-            "percentage": (cost / total_cost * 100) if total_cost > 0 else 0,
+            "percentage": (spend / total_spend * 100) if total_spend > 0 else 0,
         })
 
     instance_families = []
@@ -2244,7 +2225,7 @@ def _format_aws_clusters(
         for row in instance_results:
             instance_families.append({
                 "instance_family": row.get("instance_family"),
-                "total_dbu_hours": float(row.get("total_dbu_hours") or 0),
+                "total_dbus": _cluster_dbus(row),
                 "days_active": int(row.get("days_active") or 0),
             })
     else:
@@ -2253,11 +2234,14 @@ def _format_aws_clusters(
     return {
         "clusters": clusters,
         "instance_families": instance_families,
-        "total_estimated_cost": total_cost,
-        "total_dbu_hours": total_dbu_hours,
+        "total_databricks_spend": total_spend,
+        "total_dbus": total_dbus,
         "start_date": params["start_date"],
         "end_date": params["end_date"],
-        "disclaimer": "Estimated AWS costs based on standard EC2 pricing. Actual costs may vary.",
+        "disclaimer": "Databricks spend is billed DBU usage joined to the applicable list price. Connect AWS CUR for VM costs.",
+        "metrics": spend_metrics(params["end_date"]),
+        "cloud_infrastructure_cost": None,
+        "cloud_infrastructure_cost_reason": NO_CLOUD_BILLING_REASON,
     }
 
 
@@ -2275,18 +2259,15 @@ def _format_aws_timeseries(results: list[dict[str, Any]] | None, params: dict[st
     for row in results:
         d = str(row.get("usage_date"))
         family = row.get("instance_family") or "Infrastructure"
-        if row.get("estimated_aws_cost") is not None:
-            cost = float(row.get("estimated_aws_cost") or 0)
-        else:
-            cost = float(row.get("total_dbu_hours") or 0) * 0.50
-        date_totals[d] += cost
-        date_family[d][family] += cost
+        spend = _cluster_databricks_spend(row)
+        date_totals[d] += spend
+        date_family[d][family] += spend
         all_families.add(family)
 
     # Build timeseries with total + per-family columns
     timeseries = []
     for d in sorted(date_totals.keys()):
-        entry: dict[str, Any] = {"date": d, "AWS Cost": round(date_totals[d], 2)}
+        entry: dict[str, Any] = {"date": d, "Databricks Spend": round(date_totals[d], 2)}
         for family in all_families:
             entry[family] = round(date_family[d].get(family, 0), 2)
         timeseries.append(entry)
@@ -2843,7 +2824,7 @@ async def get_kpis_bundle(
     # Stale-fallback: if billing-backed KPIs are all zero (query failed or warehouse cold),
     # serve the last known-good result so the UI never shows 0s for a healthy account.
     from backend.workspace_filter import pool_cache_tag
-    stale_key = f"{params['start_date']}/{params['end_date']}/{workspace_ids or 'pool:' + pool_cache_tag()}"
+    stale_key = f"{params['start_date']}/{params['end_date']}/pool:{pool_cache_tag()}/selection:{workspace_ids or ''}"
     billing_has_data = (
         kpis_response.get("total_jobs", 0) > 0
         or kpis_response.get("active_workspaces", 0) > 0
@@ -2985,7 +2966,7 @@ async def get_kpi_trend(
     }
     id_list = [i.strip() for i in workspace_ids.split(",") if i.strip()] if workspace_ids else None
 
-    _dkey = bundle_cache_key(f"billing:kpi-trend:{kpi}:{granularity}", params["start_date"], params["end_date"], id_list)
+    _dkey = bundle_cache_key(f"billing:kpi-trend:v2:{kpi}:{granularity}", params["start_date"], params["end_date"], id_list)
     if (_dcached := delta_cache_get(_dkey)) is not None:
         return _dcached
     def _resp(data: dict) -> dict:
@@ -3003,7 +2984,7 @@ async def get_kpi_trend(
 
     use_mv = await asyncio.to_thread(_check_mv_available)
     # MV tables are pre-aggregated and cannot be filtered by individual workspace
-    if id_list:
+    if ws_clause:
         use_mv = False
 
     # Build query based on KPI type — use MVs when available for daily-aggregation KPIs
@@ -3556,8 +3537,12 @@ async def get_kpi_trend(
     if not warehouse_view_fallback():
         return _kpi_trend_response(kpi, granularity, [], _resp)
 
+    def _render_trend(sql: str) -> str:
+        # Same price basis as gold (pricing.default), so live and gold trends agree.
+        return apply_temporal_list_price_joins(_inject_ws_filter(sql, ws_clause))
+
     try:
-        results = await asyncio.to_thread(execute_query, apply_mv_overrides(_inject_ws_filter(query, ws_clause), *get_catalog_schema()), params)
+        results = await asyncio.to_thread(execute_query, apply_mv_overrides(_render_trend(query), *get_catalog_schema()), params)
         if use_mv:
             from backend.lakebase_read import dual_read
             pg_live = KPI_TREND_PG.get(kpi)
@@ -3567,14 +3552,14 @@ async def get_kpi_trend(
             from backend.lakebase_read import warehouse_view_fallback
             if warehouse_view_fallback():
                 logger.info(f"KPI trend MV returned empty for {kpi}, falling back to live query")
-                results = await asyncio.to_thread(execute_query, _inject_ws_filter(mv_fallback_query, ws_clause), params)
+                results = await asyncio.to_thread(execute_query, _render_trend(mv_fallback_query), params)
     except Exception as e:
         logger.error(f"KPI trend query failed for {kpi}: {e}")
         if mv_fallback_query:
             from backend.lakebase_read import warehouse_view_fallback
             if warehouse_view_fallback():
                 try:
-                    results = await asyncio.to_thread(execute_query, _inject_ws_filter(mv_fallback_query, ws_clause), params)
+                    results = await asyncio.to_thread(execute_query, _render_trend(mv_fallback_query), params)
                 except Exception as fallback_e:
                     logger.warning(f"KPI trend fallback query also failed for {kpi}: {fallback_e}")
                     results = []

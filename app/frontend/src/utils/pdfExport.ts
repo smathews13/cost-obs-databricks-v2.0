@@ -211,7 +211,11 @@ export interface ExportData {
   workspaceFilter?: { ids: string[]; names?: string[] };
 }
 
-export function generateCostReport(data: ExportData, sections?: ExportSections) {
+/** Static reports are account reporting run by the app service principal (P0-03). */
+export const REPORT_SCOPE_LINE =
+  "Scope: account reporting read by the app service principal, not the signed-in user";
+
+export function buildCostReport(data: ExportData, sections?: ExportSections) {
   const doc = new jsPDF();
   const pageWidth = doc.internal.pageSize.width;
   let yPos = 20;
@@ -280,6 +284,8 @@ export function generateCostReport(data: ExportData, sections?: ExportSections) 
     ? `Workspace filter: ${data.workspaceFilter.names?.length ? data.workspaceFilter.names.join(", ") : data.workspaceFilter.ids.join(", ")}`
     : "Workspace filter: All workspaces (account-wide)";
   doc.text(wfLabel, pageWidth / 2, yPos, { align: "center" });
+  yPos += 5;
+  doc.text(REPORT_SCOPE_LINE, pageWidth / 2, yPos, { align: "center" });
   yPos += 10;
 
   // Executive Summary
@@ -517,13 +523,13 @@ export function generateCostReport(data: ExportData, sections?: ExportSections) 
     doc.setFontSize(10);
     doc.setFont("helvetica", "normal");
     doc.text(
-      `Total Estimated AWS Cost: ${formatCurrency(data.awsCosts.total_estimated_cost)}`,
+      `Databricks DBU Spend: ${formatCurrency(data.awsCosts.total_databricks_spend)}`,
       14,
       yPos
     );
     yPos += 5;
     doc.text(
-      `Based on ${formatNumber(data.awsCosts.total_dbu_hours)} DBU hours across ${data.awsCosts.clusters.length} clusters`,
+      `Based on ${formatNumber(data.awsCosts.total_dbus)} billed DBUs across ${data.awsCosts.clusters.length} clusters`,
       14,
       yPos
     );
@@ -542,7 +548,7 @@ export function generateCostReport(data: ExportData, sections?: ExportSections) 
       doc.setFontSize(12);
       doc.setFont("helvetica", "bold");
       doc.setTextColor(DB_HEADER[0], DB_HEADER[1], DB_HEADER[2]);
-      doc.text("Top 10 Clusters by AWS Cost", 14, yPos);
+      doc.text("Top 10 Clusters by Databricks Spend", 14, yPos);
       doc.setTextColor(0, 0, 0);
       yPos += 6;
 
@@ -552,13 +558,13 @@ export function generateCostReport(data: ExportData, sections?: ExportSections) 
           : c.cluster_name || c.cluster_id || "Unknown",
         c.driver_instance_type || "-",
         c.worker_instance_type || "-",
-        formatCurrency(c.estimated_aws_cost),
-        formatNumber(c.total_dbu_hours),
+        formatCurrency(c.databricks_spend),
+        formatNumber(c.total_dbus),
       ]);
 
       autoTable(doc, {
         startY: yPos,
-        head: [["Cluster", "Driver Type", "Worker Type", "AWS Cost", "DBU Hrs"]],
+        head: [["Cluster", "Driver Type", "Worker Type", "DBU Spend", "DBUs"]],
         body: clusterData,
         theme: "striped",
         headStyles: { fillColor: DB_HEADER, fontSize: 8 },
@@ -589,10 +595,10 @@ export function generateCostReport(data: ExportData, sections?: ExportSections) 
       yPos += 6;
 
       const familyData = data.awsCosts.instance_families.slice(0, 5).map((f) => {
-        const percentage = data.awsCosts?.total_dbu_hours ? (f.total_dbu_hours / data.awsCosts.total_dbu_hours) * 100 : 0;
+        const percentage = data.awsCosts?.total_dbus ? (f.total_dbus / data.awsCosts.total_dbus) * 100 : 0;
         return [
           f.instance_family || "Unknown",
-          formatNumber(f.total_dbu_hours),
+          formatNumber(f.total_dbus),
           `${percentage.toFixed(1)}%`,
         ];
       });
@@ -1629,7 +1635,11 @@ export function generateCostReport(data: ExportData, sections?: ExportSections) 
     );
   }
 
-  // Save the PDF
+  return doc;
+}
+
+export function generateCostReport(data: ExportData, sections?: ExportSections) {
+  const doc = buildCostReport(data, sections);
   const filename = `cost-report-${format(new Date(), "yyyy-MM-dd")}.pdf`;
   doc.save(filename);
 }

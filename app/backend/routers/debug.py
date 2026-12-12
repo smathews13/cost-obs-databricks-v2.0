@@ -7,6 +7,8 @@ import time as _time
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 
+from backend.route_policy import request_email as _request_email
+
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
@@ -721,7 +723,7 @@ async def run_diagnostics(no_cache: bool = False) -> dict:
 async def rebuild_mvs(background_tasks: BackgroundTasks, request: Request) -> dict:
     """Trigger a full MV rebuild in the background. Admin only."""
     from backend.routers.user import _get_user_role
-    user_email = request.headers.get("X-Forwarded-Email", os.getenv("USER", ""))
+    user_email = _request_email(request)
     if await _get_user_role(user_email) != "admin":
         raise HTTPException(status_code=403, detail="Admin access required to rebuild materialized views")
 
@@ -779,7 +781,7 @@ async def parity_check(request: Request, start_date: str = "", end_date: str = "
     from datetime import date, timedelta
 
     from backend.routers.user import _get_user_role
-    user_email = request.headers.get("X-Forwarded-Email", os.getenv("USER", ""))
+    user_email = _request_email(request)
     if await _get_user_role(user_email) != "admin":
         raise HTTPException(status_code=403, detail="Admin access required to run parity checks")
 
@@ -841,7 +843,7 @@ async def sync_lakebase(request: Request, background_tasks: BackgroundTasks, ful
     The Delta aggregates are read as-is (no rebuild) and range-replaced into Lakebase.
     """
     from backend.routers.user import _get_user_role
-    user_email = request.headers.get("X-Forwarded-Email", os.getenv("USER", ""))
+    user_email = _request_email(request)
     if await _get_user_role(user_email) != "admin":
         raise HTTPException(status_code=403, detail="Admin access required to sync Lakebase")
 

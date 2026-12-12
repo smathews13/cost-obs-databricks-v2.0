@@ -356,15 +356,16 @@ def test_kpi_trend_pg_covers_sparkline_kpis():
     assert "AND workspace_id IN ('1')" in inner
 
 
-def test_cluster_vm_cost_uses_instance_pricing_when_gold_has_no_dollars():
-    from backend.routers.billing import _cluster_vm_cost
+def test_cluster_spend_never_converts_billed_dbus_to_vm_hours():
+    from backend.routers.billing import _cluster_databricks_spend
+
     row = {
         "driver_instance_type": "m5.xlarge",
         "worker_instance_type": "m5.xlarge",
-        "total_dbu_hours": 10,
+        "total_dbus": 10,
     }
-    assert _cluster_vm_cost(row, "AWS") > 0
-    assert _cluster_vm_cost({"estimated_aws_cost": 3, "total_dbu_hours": 10}, "AWS") == 3.0
+    assert _cluster_databricks_spend(row) == 0
+    assert _cluster_databricks_spend({**row, "total_spend": 3}) == 3.0
 
 
 def test_kpi_trend_response_empty_and_daily():
@@ -382,7 +383,7 @@ def test_kpi_trend_response_empty_and_daily():
     assert out["data_points"][1]["value"] == 20.0
 
 
-def test_families_from_cluster_rows_rolls_driver_and_worker():
+def test_families_from_cluster_rows_does_not_double_count_same_family():
     from backend.routers.billing import _families_from_cluster_rows
 
     rows = [
@@ -390,30 +391,30 @@ def test_families_from_cluster_rows_rolls_driver_and_worker():
             "cluster_id": "c1",
             "driver_instance_type": "m5d.xlarge",
             "worker_instance_type": "m5d.xlarge",
-            "total_dbu_hours": 10,
+            "total_dbus": 10,
             "days_active": 2,
         },
         {
             "cluster_id": "c2",
             "driver_instance_type": "r5d.2xlarge",
             "worker_instance_type": None,
-            "total_dbu_hours": 4,
+            "total_dbus": 4,
             "days_active": 1,
         },
     ]
     families = _families_from_cluster_rows(rows, "AWS")
     by_name = {f["instance_family"]: f for f in families}
     assert "m5d" in by_name
-    assert by_name["m5d"]["total_dbu_hours"] == 20  # driver + worker
-    assert by_name["r5d"]["total_dbu_hours"] == 4
+    assert by_name["m5d"]["total_dbus"] == 10
+    assert by_name["r5d"]["total_dbus"] == 4
 
 
 def test_format_aws_timeseries_from_infra_gold():
     from backend.routers.billing import _format_aws_timeseries
 
     out = _format_aws_timeseries(
-        [{"usage_date": "2026-01-01", "cloud": "AWS", "total_dbu_hours": 10}],
+        [{"usage_date": "2026-01-01", "cloud": "AWS", "total_dbus": 10, "total_spend": 5}],
         {"start_date": "2026-01-01", "end_date": "2026-01-02"},
     )
-    assert out["timeseries"][0]["AWS Cost"] == 5.0
+    assert out["timeseries"][0]["Databricks Spend"] == 5.0
     assert "Infrastructure" in out["instance_families"]

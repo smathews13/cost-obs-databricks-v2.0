@@ -90,7 +90,7 @@ function ModelTable({ rows }: { rows: AIGatewayModelRow[] }) {
             <th className="px-3 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500">Tokens</th>
             <th className="px-3 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500">Avg Latency</th>
             <th className="px-3 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500">Errors</th>
-            <th className="px-3 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500">Est. Cost</th>
+            <th className="px-3 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500" title="Gateway logs record tokens, not cost. Billed spend is in the Cost sub-tab.">Billed spend</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-gray-100 bg-white">
@@ -127,12 +127,7 @@ function ModelTable({ rows }: { rows: AIGatewayModelRow[] }) {
                   {r.cost_source === "unavailable" ? (
                     <span className="text-gray-500">—</span>
                   ) : (
-                    <span className={r.cost_source === "token_estimate" ? "text-amber-600" : "text-gray-900"}>
-                      {formatCurrency(r.estimated_cost_usd)}
-                      {r.cost_source === "token_estimate" && (
-                        <span className="ml-1 text-[10px] text-gray-500" title="Token-based estimate">~</span>
-                      )}
-                    </span>
+                    <span className="text-gray-900">{formatCurrency(r.estimated_cost_usd ?? 0)}</span>
                   )}
                 </td>
               </tr>
@@ -210,7 +205,7 @@ function RouteTable({ rows }: { rows: AIGatewayRouteRow[] }) {
             <th className="px-3 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500">Requests</th>
             <th className="px-3 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500">Tokens</th>
             <th className="px-3 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500">Avg Latency</th>
-            <th className="px-3 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500">Est. Cost</th>
+            <th className="px-3 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500" title="Gateway logs record tokens, not cost. Billed spend is in the Cost sub-tab.">Billed spend</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-gray-100 bg-white">
@@ -235,12 +230,7 @@ function RouteTable({ rows }: { rows: AIGatewayRouteRow[] }) {
                 {r.cost_source === "unavailable" ? (
                   <span className="text-gray-500">—</span>
                 ) : (
-                  <span className={r.cost_source === "token_estimate" ? "text-amber-600" : "text-gray-900"}>
-                    {formatCurrency(r.estimated_cost_usd)}
-                    {r.cost_source === "token_estimate" && (
-                      <span className="ml-1 text-[10px] text-gray-500">~</span>
-                    )}
-                  </span>
+                  <span className="text-gray-900">{formatCurrency(r.estimated_cost_usd ?? 0)}</span>
                 )}
               </td>
             </tr>
@@ -488,6 +478,7 @@ export function AIGatewayView({
   }
 
   if (data?.available === false || !s || s.total_requests == null) {
+    const usageQueryFailed = data?.reason?.startsWith("usage_");
     return (
       <div className="animate-fade-in space-y-5">
         {header("Governed model traffic")}
@@ -495,9 +486,9 @@ export function AIGatewayView({
           <CatalogPanel inventory={inventory} />
         ) : (
           <SourceCapabilityNotice
-            title="Unity Gateway traffic is not available for this source"
+            title={usageQueryFailed ? "Couldn't load Unity Gateway traffic" : "Unity Gateway traffic is not available for this source"}
             description={data?.reason_detail || "The selected source does not publish Unity Gateway usage detail."}
-            requiredAggregates={["daily_ai_gateway"]}
+            requiredAggregates={usageQueryFailed ? [] : ["daily_ai_gateway"]}
           />
         )}
       </div>

@@ -26,6 +26,7 @@ from backend.materialized_views import (
     get_catalog_schema,
     refresh_materialized_views,
 )
+from backend.route_policy import request_email as _request_email
 from backend.routers.user import require_admin
 
 router = APIRouter()
@@ -885,6 +886,38 @@ def _grant_system_via_user_sql(user_token: str, sp_id: str) -> dict:
             "needs_admin": needs_admin, "obo_scope_missing": obo_scope_missing}
 
 
+@router.get("/role-preflight", dependencies=[Depends(require_admin)])
+async def role_preflight_endpoint(request: Request) -> dict[str, Any]:
+    """Roles the signed-in admin has, and what each setup action needs, before any change."""
+    import asyncio as _asyncio
+
+    from backend.role_preflight import preflight
+
+    catalog, _ = get_catalog_schema()
+    user_token = request.headers.get("x-forwarded-access-token", "")
+    return await _asyncio.to_thread(preflight, user_token, catalog)
+
+
+def _preflight_or_412(request: Request, action: str) -> dict[str, Any]:
+    """Raise 412 naming the missing roles before a privileged setup step mutates anything."""
+    from backend.role_preflight import caller_roles, evaluate
+
+    catalog, _ = get_catalog_schema()
+    roles = caller_roles(request.headers.get("x-forwarded-access-token", ""), catalog)
+    result = evaluate(action, roles)
+    if result["missing"]:
+        raise HTTPException(
+            status_code=412,
+            detail={
+                "message": "Your account is missing a role this setup step needs. Nothing was changed.",
+                "action": action,
+                "missing_roles": result["missing"],
+                "required": result["required"],
+            },
+        )
+    return result
+
+
 @router.post("/grant-sp-system-access", dependencies=[Depends(require_admin)])
 async def grant_sp_system_access(request: Request) -> dict[str, Any]:
     """Re-run all SP grants using the current user's OAuth token.
@@ -912,7 +945,19 @@ async def grant_sp_system_access(request: Request) -> dict[str, Any]:
     # System table grants — try as the calling user via SQL warehouse (requires
     # user auth + sql scope + metastore admin).  Opportunistic: fall back to
     # copyable SQL when token lacks scope or user lacks privilege.
-    sys_result = _grant_system_via_user_sql(user_token, sp_id)
+    import asyncio as _pf_asyncio
+
+    from backend.role_preflight import caller_roles, evaluate
+
+    system_check = evaluate(
+        "grant-sp-system-access",
+        await _pf_asyncio.to_thread(caller_roles, user_token, catalog),
+    )
+    if system_check["missing"]:
+        # Known not to be a metastore admin: do not attempt system grants.
+        sys_result = {"applied": 0, "failed": 1, "errors": ["metastore_admin role required"], "skipped_by_preflight": True}
+    else:
+        sys_result = _grant_system_via_user_sql(user_token, sp_id)
 
     total_applied = app_result["applied"] + sys_result["applied"]
     total_failed = app_result["failed"] + sys_result["failed"]
@@ -925,6 +970,7 @@ async def grant_sp_system_access(request: Request) -> dict[str, Any]:
     grants_sql = _build_system_grants_sql(sp_id) if (sys_result["failed"] > 0 or sys_result.get("obo_scope_missing")) else None
 
     return {
+        "role_preflight": system_check,
         "ok": total_failed == 0,
         "status": "ok" if total_failed == 0 else "partial",
         "catalog": catalog,
@@ -1510,12 +1556,13 @@ def _refresh_cur_tables_task(catalog: str, schema: str, s3_path: str | None):
 async def bootstrap_admin(request: Request) -> dict[str, Any]:
     """Save the deploying user as admin on first-run setup completion.
 
-    Admin-gated: with no admins saved yet everyone passes, so first-run setup works;
-    once admins exist, only an admin can add one here.
+    Admin-gated. A fresh install is not open to everyone: the bundle's setup
+    job records its installer as owner before the app serves requests, and
+    missing or unreadable permissions never grant admin.
     """
     # X-Forwarded-Email is injected by Databricks Apps on Azure but may be absent on AWS.
     # Fall back to resolving identity from the forwarded OAuth token via the SDK.
-    user_email = request.headers.get("X-Forwarded-Email", "")
+    user_email = _request_email(request)
     if not user_email:
         try:
             import asyncio as _asyncio
@@ -1577,7 +1624,7 @@ async def _admin_installer_email(request: Request) -> str | None:
     which keeps first-time setup working.
     """
     from backend.routers.user import _get_user_role
-    email = request.headers.get("X-Forwarded-Email", "")
+    email = _request_email(request)
     try:
         role = await _get_user_role(email)
     except Exception as e:
@@ -1680,6 +1727,9 @@ async def ensure_catalog(request: Request) -> dict[str, Any]:
        via SQL GRANT using the user's forwarded token (avoids unity-catalog scope issue).
     3. Verify SP can now access the catalog. If still blocked, return clear SQL to run.
     """
+    import asyncio as _pf_asyncio
+
+    await _pf_asyncio.to_thread(_preflight_or_412, request, "ensure-catalog")
     import asyncio as _asyncio
 
     catalog, _ = get_catalog_schema()
@@ -1901,10 +1951,13 @@ async def grant_catalog_access(request: Request) -> dict[str, Any]:
     admin or catalog owner. Returns ok=True/False with a message so the frontend
     can either show success and let them retry, or confirm they need an admin.
     """
+    import asyncio as _pf_asyncio
+
+    await _pf_asyncio.to_thread(_preflight_or_412, request, "grant-catalog-access")
     import asyncio as _asyncio
 
     catalog, _ = get_catalog_schema()
-    user_email = request.headers.get("X-Forwarded-Email", "")
+    user_email = _request_email(request)
 
     try:
         from databricks.sdk.service.catalog import SecurableType
@@ -1972,39 +2025,6 @@ async def grant_catalog_access(request: Request) -> dict[str, Any]:
                 f"GRANT CREATE SCHEMA ON CATALOG `{catalog}` TO `{user}`;"
             ),
         }
-
-
-# ============================================================================
-# Token Generation (for local development)
-# ============================================================================
-
-
-@router.post("/generate-token", dependencies=[Depends(require_admin)])
-async def generate_token() -> dict[str, Any]:
-    """Generate a Databricks PAT using the app's OAuth credentials.
-
-    Useful for local development: once the app is running with OAuth,
-    generate a token to use as DATABRICKS_TOKEN in a local .env file.
-    """
-    try:
-        w = get_workspace_client()
-        host = w.config.host or os.getenv("DATABRICKS_HOST", "")
-        response = w.tokens.create(
-            comment="cost-obs local development",
-            lifetime_seconds=7776000,  # 90 days
-        )
-        token_value = response.token_value
-        expiry = response.token_info.expiry_time if response.token_info else None
-        return {
-            "status": "created",
-            "token": token_value,
-            "host": host,
-            "expiry_time": expiry,
-        }
-    except Exception as e:
-        logger.error(f"Failed to generate token: {e}")
-        return {"status": "error", "message": str(e)}
-
 
 
 # ============================================================================
@@ -2623,7 +2643,7 @@ def _workspace_filter_table() -> str:
     return _config_table("app_workspace_filter")
 
 
-def _parse_saved_workspace_ids(row: dict) -> list[str]:
+def _parse_saved_workspace_ids(row: dict, *, strict: bool = False) -> list[str]:
     """Read either app_workspace_filter schema.
 
     Create Tables (settings._ensure_workspace_filter_table) creates
@@ -2636,15 +2656,23 @@ def _parse_saved_workspace_ids(row: dict) -> list[str]:
         try:
             ids = json.loads(raw_json)
         except (TypeError, ValueError):
+            if strict:
+                raise
             ids = []
         if not isinstance(ids, list):
+            if strict:
+                raise ValueError("Invalid workspace scope JSON")
             ids = []
     else:
-        ids = str(row.get("workspace_ids") or "").split(",")
+        ids = [part for part in str(row.get("workspace_ids") or "").split(",") if part.strip()]
+    if strict:
+        from backend.workspace_filter import validate_workspace_policy
+
+        return validate_workspace_policy({"workspace_ids": ids})
     return [s for s in (str(i).strip() for i in ids) if _is_safe_id(s)]
 
 
-def _read_saved_workspace_ids() -> list[str]:
+def _read_saved_workspace_ids(*, strict: bool = False) -> list[str]:
     """The workspace pool saved in Delta. [] means all workspaces.
 
     Returns [] when the table doesn't exist yet; raises on any other error.
@@ -2657,7 +2685,27 @@ def _read_saved_workspace_ids() -> list[str]:
         if _table_missing(e):
             return []
         raise
-    return _parse_saved_workspace_ids(rows[0]) if rows else []
+    return _parse_saved_workspace_ids(rows[0], strict=strict) if rows else []
+
+
+def _read_legacy_workspace_policy() -> dict:
+    """Read v1's authoritative namespace before its older standalone table."""
+    from backend.db import execute_query
+    from backend.routers.settings import _config_table, _table_missing
+
+    try:
+        rows = execute_query(
+            f"SELECT settings_json FROM {_config_table('app_settings')} "
+            "WHERE id = 'workspace_filter' ORDER BY updated_at DESC LIMIT 1",
+            no_cache=True,
+        )
+    except Exception as exc:
+        if not _table_missing(exc):
+            raise
+        rows = []
+    if rows:
+        return json.loads(rows[0]["settings_json"])
+    return {"workspace_ids": _read_saved_workspace_ids(strict=True)}
 
 
 def _write_saved_workspace_ids(ids: list[str]) -> None:
@@ -2690,6 +2738,13 @@ async def get_workspace_filter() -> dict:
     503 when the pool can't be read: the wizard preselects from this, and treating
     an unreadable pool as "all workspaces" would let a save widen it silently.
     """
+    from backend.workspace_filter import (
+        get_configured_workspace_ids,
+        uses_migrated_workspace_policy,
+    )
+
+    if uses_migrated_workspace_policy() or os.getenv("COST_OBS_WORKSPACES", "").strip():
+        return {"workspace_ids": await asyncio.to_thread(get_configured_workspace_ids)}
     settings_path = os.path.join(SETTINGS_DIR, "workspace_filter.json")
     import re as _re
     try:
@@ -2762,7 +2817,7 @@ async def save_workspace_filter(request: Request) -> dict:
     t0 = _time.monotonic()
 
     from backend.routers.user import _get_user_role
-    user_email = request.headers.get("X-Forwarded-Email", os.getenv("USER", ""))
+    user_email = _request_email(request)
     logger.info("save-workspace-filter: request from %s", user_email or "(unknown)")
 
     role = await _get_user_role(user_email)
@@ -2771,8 +2826,29 @@ async def save_workspace_filter(request: Request) -> dict:
         raise HTTPException(status_code=403, detail="Admin access required to modify the workspace filter pool")
 
     body = await request.json()
+    from backend.workspace_filter import uses_migrated_workspace_policy, validate_workspace_policy
+
+    if uses_migrated_workspace_policy():
+        from backend.db import lb_patch_config
+
+        if os.getenv("COST_OBS_WORKSPACES", "").strip():
+            raise HTTPException(409, "The workspace scope is managed by the deployment configuration.")
+        try:
+            ids = validate_workspace_policy({"workspace_ids": body.get("workspace_ids")})
+        except ValueError as exc:
+            raise HTTPException(400, "A valid workspace ID list is required.") from exc
+        policy = {"workspace_ids": ids}
+        try:
+            await asyncio.to_thread(lb_patch_config, "workspace_filter", policy, policy)
+        except Exception as exc:
+            logger.warning("Could not save the migrated workspace scope: %s", exc)
+            raise HTTPException(503, "Workspace scope could not be saved to Lakebase.") from exc
+        # Scope is included in query/cache keys; it is read back from Lakebase,
+        # so a file or a separate write cannot cause contradictory scope.
+        return {"saved": ids}
+
     raw_ids: list = body.get("workspace_ids", [])
-    valid_ids = [str(i) for i in raw_ids if _re.match(r'^[a-zA-Z0-9_\-\.]+$', str(i))]
+    valid_ids = [str(i) for i in raw_ids if _re.fullmatch(r'^[a-zA-Z0-9_\-\.]+$', str(i))]
     logger.info("save-workspace-filter: validated %d/%d ids (%.1fms)", len(valid_ids), len(raw_ids), (_time.monotonic() - t0) * 1000)
 
     # Write to file (fast path for running workers)

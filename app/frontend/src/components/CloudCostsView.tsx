@@ -73,7 +73,7 @@ function formatNumber(value: number): string {
   }).format(value);
 }
 
-type SortField = "cluster_name" | "estimated_aws_cost" | "total_dbu_hours" | "days_active";
+type SortField = "cluster_name" | "databricks_spend" | "total_dbus" | "days_active";
 type SortDirection = "asc" | "desc";
 
 const FAMILY_PALETTE = [
@@ -189,7 +189,7 @@ export function CloudCostsView({
   loadError,
   partialReasons,
 }: CloudCostsViewProps) {
-  const [sortField, setSortField] = useState<SortField>("estimated_aws_cost");
+  const [sortField, setSortField] = useState<SortField>("databricks_spend");
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
   const [currentPage, setCurrentPage] = useState(1);
   const [showHistoricalClusters, setShowHistoricalClusters] = useState(false);
@@ -363,17 +363,16 @@ export function CloudCostsView({
   const billingSummary: InfraBillingSummary | undefined = infraData?.billing_summary;
 
   const cloudSummary = useMemo(() => {
-    if (!data?.clusters) return { totalCost: 0, totalDBUHours: 0, avgActiveClustersPerDay: 0, avgCostPerCluster: 0 };
+    if (!data?.clusters) return { totalCost: 0, totalDBUs: 0, avgActiveClustersPerDay: 0, avgCostPerCluster: 0 };
     const bs = billingSummary;
-    const totalDBUHours = data.clusters.reduce((sum, c) => sum + (c.total_dbu_hours || 0), 0);
+    const totalDBUs = data.clusters.reduce((sum, c) => sum + (c.total_dbus || 0), 0);
     const clustersWithTypes = data.clusters.filter(c => c.driver_instance_type || c.worker_instance_type);
-    const estimatedTotal = clustersWithTypes.reduce((sum, c) => sum + (c.estimated_aws_cost || 0), 0);
 
     const avgCostPerCluster = bs?.avg_cost_per_cluster || (() => {
       const tsPoints = infraTimeseriesData?.timeseries || [];
-      const activeTsPoints = tsPoints.filter(p => (p["Infrastructure Cost"] || 0) > 0);
+      const activeTsPoints = tsPoints.filter(p => (p["Databricks Spend"] || 0) > 0);
       if (activeTsPoints.length > 0) {
-        const tsTotal = activeTsPoints.reduce((s, p) => s + (p["Infrastructure Cost"] || 0), 0);
+        const tsTotal = activeTsPoints.reduce((s, p) => s + (p["Databricks Spend"] || 0), 0);
         return tsTotal / activeTsPoints.length;
       }
       return 0;
@@ -382,13 +381,18 @@ export function CloudCostsView({
     if (bs && bs.total_cost != null && bs.total_cost > 0) {
       return {
         totalCost: bs.total_cost,
-        totalDBUHours,
+        totalDBUs,
         avgActiveClustersPerDay: bs.avg_clusters_per_day ?? 0,
         avgCostPerCluster,
       };
     }
 
-    return { totalCost: estimatedTotal, totalDBUHours, avgActiveClustersPerDay: clustersWithTypes.length, avgCostPerCluster };
+    return {
+      totalCost: data.total_databricks_spend ?? 0,
+      totalDBUs,
+      avgActiveClustersPerDay: clustersWithTypes.length,
+      avgCostPerCluster,
+    };
   }, [data, infraTimeseriesData, billingSummary]);
 
   const allClusters = data?.clusters;
@@ -462,7 +466,7 @@ export function CloudCostsView({
       for (const family of selectedFamilies) {
         filteredCost += (point[family] as number) || 0;
       }
-      return { ...point, "AWS Cost": filteredCost };
+      return { ...point, "Databricks Spend": filteredCost };
     });
   }, [timeseriesData, selectedFamilies]);
 
@@ -555,7 +559,7 @@ export function CloudCostsView({
                 : "text-gray-600 hover:text-gray-900"
             }`}
           >
-            Estimated
+            Databricks spend
           </button>
         </div>
         {cloudIntegrations.length < 3 && (
@@ -620,7 +624,7 @@ export function CloudCostsView({
               Actual Costs
             </button>
             <button className="rounded-md bg-white px-4 py-1.5 text-sm font-medium text-orange-600 shadow">
-              Estimated
+              Databricks spend
             </button>
           </div>
           <span className="flex items-center gap-1.5 text-sm text-gray-500">
@@ -688,7 +692,7 @@ export function CloudCostsView({
         {ModeToggle}
         {CurSetupBanner}
         <div className="rounded-lg bg-white p-6 border" style={{ borderColor: C.hairline }}>
-          <h3 className="mb-4 text-lg font-semibold text-gray-900">{cloudDisplayName} Infrastructure Costs</h3>
+          <h3 className="mb-4 text-lg font-semibold text-gray-900">Databricks Compute Spend</h3>
           <p className="text-sm text-amber-600">{data.error}</p>
         </div>
       </div>
@@ -723,10 +727,10 @@ export function CloudCostsView({
           </div>
         )}
         <div className="rounded-lg bg-white p-6 border" style={{ borderColor: C.hairline }}>
-          <h3 className="mb-4 text-lg font-semibold text-gray-900">{cloudDisplayName} Infrastructure Costs</h3>
+          <h3 className="mb-4 text-lg font-semibold text-gray-900">Databricks Compute Spend</h3>
           <div className="flex h-32 flex-col items-center justify-center gap-2 text-gray-500">
             <p className="text-base font-medium">No cluster instance data available</p>
-            <p className="text-sm text-center max-w-md">Cluster-level VM cost estimates require classic (non-serverless) compute. This workspace may be using serverless jobs, SQL warehouses, or serverless DLT — which don't expose instance types.</p>
+            <p className="text-sm text-center max-w-md">Cluster-level breakdowns need classic (non-serverless) compute. This workspace may be using serverless jobs, SQL warehouses, or serverless DLT — which don't expose instance types.</p>
           </div>
         </div>
       </div>
@@ -778,7 +782,7 @@ export function CloudCostsView({
     .slice(0, 10)
     .map((f) => ({
       name: f.instance_family,
-      value: f.total_dbu_hours,
+      value: f.total_dbus,
     }));
 
   const timeseriesFamilies: string[] = (timeseriesData as (TimeseriesResponse & { instance_families?: string[] }) | undefined)?.instance_families || [];
@@ -793,7 +797,7 @@ export function CloudCostsView({
           </svg>
         }
         title="Cloud Costs"
-        subtitle="Estimated cloud infrastructure costs and cluster analytics"
+        subtitle="Databricks compute spend and DBUs by cluster. Cloud infrastructure cost comes only from a connected cloud billing export."
         dateRange={{ startDate, endDate }}
         workspaceScope={workspaceIds && workspaceIds.length > 0
           ? workspaceIds.length === 1
@@ -822,16 +826,15 @@ export function CloudCostsView({
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="relative">
-          <span className="absolute top-2 left-2 z-10 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wide" style={{ backgroundColor: C.amber, color: C.white }}>est.</span>
           <KPICard
-            title="Total Cloud Costs"
+            title={`${accountPricingApplied ? "Account-price" : "List-price"} Compute Spend`}
             value={formatCurrency(cloudSummary.totalCost)}
             subtitle={startDate && endDate ? (() => {
               const days = Math.round((new Date(endDate).getTime() - new Date(startDate).getTime()) / 86400000) + 1;
               const dailyAvg = cloudSummary.totalCost > 0 ? cloudSummary.totalCost / days : 0;
               return `${formatCurrency(dailyAvg)}/day avg · ${days} days`;
             })() : undefined}
-            onActivate={startDate && endDate ? () => setSelectedKPI({ kpi: "infra_cost", label: `Daily ${cloudDisplayName} Cluster Spend` }) : undefined}
+            onActivate={startDate && endDate ? () => setSelectedKPI({ kpi: "infra_cost", label: "Daily cluster Databricks spend" }) : undefined}
             icon={
               <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -841,7 +844,7 @@ export function CloudCostsView({
         </div>
         <KPICard
           title="Total Cluster DBUs"
-          value={formatNumber(cloudSummary.totalDBUHours)}
+          value={formatNumber(cloudSummary.totalDBUs)}
           subtitle={
             billingSummary?.total_cost
               ? `${formatCurrency(billingSummary.total_cost)} ${accountPricingApplied ? "account-price" : "list-price"} DBU spend · ${data.clusters.length} clusters`
@@ -867,13 +870,12 @@ export function CloudCostsView({
           }
         />
         <div className="relative">
-          <span className="absolute top-2 left-2 z-10 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wide" style={{ backgroundColor: C.amber, color: C.white }}>est.</span>
           <KPICard
-            title="Cost Per-Cluster"
+            title="DBU Spend Per-Cluster"
             value={formatCurrency(cloudSummary.avgCostPerCluster)}
             subtitle={startDate && endDate ? `average over ${Math.round((new Date(endDate).getTime() - new Date(startDate).getTime()) / 86400000) + 1} days` : undefined}
-            infoText="Total estimated cloud infrastructure cost divided by the number of distinct clusters with billing activity in the period."
-            onActivate={startDate && endDate ? () => setSelectedKPI({ kpi: "avg_cost_per_cluster", label: `Daily ${cloudDisplayName} Cost Per-Cluster` }) : undefined}
+            infoText="Databricks DBU spend divided by the number of distinct clusters with billing activity in the period."
+            onActivate={startDate && endDate ? () => setSelectedKPI({ kpi: "avg_cost_per_cluster", label: "Daily DBU Spend Per-Cluster" }) : undefined}
             icon={
               <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
@@ -898,12 +900,12 @@ export function CloudCostsView({
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {(infraTimeseriesLoading || timeseriesLoading) ? (
           <div className="rounded-lg bg-white p-6 border" style={{ borderColor: C.hairline }}>
-            <h3 className="mb-4 text-lg font-semibold text-gray-900">{cloudDisplayName} Cluster Costs{daysCount ? ` over ${daysCount} Days` : ""} <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wide align-middle ml-1" style={{ backgroundColor: C.amber, color: C.white }}>est.</span></h3>
+            <h3 className="mb-4 text-lg font-semibold text-gray-900">Databricks Cluster Spend{daysCount ? ` over ${daysCount} Days` : ""}</h3>
             <div className="h-80 animate-pulse rounded bg-gray-200" />
           </div>
         ) : (infraTimeseriesData?.timeseries && infraTimeseriesData.timeseries.length > 0) ? (
           <div className="rounded-lg bg-white p-6 border" style={{ borderColor: C.hairline }}>
-            <h3 className="mb-4 text-lg font-semibold text-gray-900">{cloudDisplayName} Cluster Costs{daysCount ? ` over ${daysCount} Days` : ""} <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wide align-middle ml-1" style={{ backgroundColor: C.amber, color: C.white }}>est.</span></h3>
+            <h3 className="mb-4 text-lg font-semibold text-gray-900">Databricks Cluster Spend{daysCount ? ` over ${daysCount} Days` : ""}</h3>
             <ResponsiveContainer width="100%" height={320}>
               <AreaChart data={infraTimeseriesData.timeseries} margin={{ top: 10, right: 30, left: 0, bottom: 0 }}>
                 <defs>
@@ -919,14 +921,14 @@ export function CloudCostsView({
                   labelFormatter={(label) => format(parseISO(label as string), "MMM d, yyyy")}
                   contentStyle={{ backgroundColor: C.white, border: `1px solid ${C.hairline}`, borderRadius: "8px" }}
                 />
-                <Area isAnimationActive={false} type="monotone" dataKey="Infrastructure Cost" stroke={C.s1} strokeWidth={2} fill="url(#infraCostGradient)" />
+                <Area isAnimationActive={false} type="monotone" dataKey="Databricks Spend" stroke={C.s1} strokeWidth={2} fill="url(#infraCostGradient)" />
               </AreaChart>
             </ResponsiveContainer>
           </div>
         ) : (filteredTimeseriesData && filteredTimeseriesData.length > 0) ? (
           <div className="rounded-lg bg-white p-6 border" style={{ borderColor: C.hairline }}>
             <div className="mb-4 flex items-center justify-between">
-              <h3 className="text-lg font-semibold text-gray-900">{cloudDisplayName} Cluster Costs{daysCount ? ` over ${daysCount} Days` : ""} <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wide align-middle ml-1" style={{ backgroundColor: C.amber, color: C.white }}>est.</span></h3>
+              <h3 className="text-lg font-semibold text-gray-900">Databricks Cluster Spend{daysCount ? ` over ${daysCount} Days` : ""}</h3>
               {timeseriesFamilies.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2">
                   <button
@@ -974,7 +976,7 @@ export function CloudCostsView({
                   labelFormatter={(label) => format(parseISO(label as string), "MMM d, yyyy")}
                   contentStyle={{ backgroundColor: C.white, border: `1px solid ${C.hairline}`, borderRadius: "8px" }}
                 />
-                <Area isAnimationActive={false} type="monotone" dataKey="AWS Cost" stroke={C.s1} strokeWidth={2} fill="url(#awsCostGradient)" />
+                <Area isAnimationActive={false} type="monotone" dataKey="Databricks Spend" stroke={C.s1} strokeWidth={2} fill="url(#awsCostGradient)" />
               </AreaChart>
             </ResponsiveContainer>
           </div>
@@ -987,7 +989,7 @@ export function CloudCostsView({
               <XAxis type="number" tickFormatter={(v) => `${(v / 1000).toFixed(0)}K`} stroke={C.muted} fontSize={12} tickMargin={8} />
               <YAxis type="category" dataKey="name" width={100} fontSize={12} stroke={C.muted} interval={0} />
               <Tooltip
-                formatter={(value: number | undefined) => [formatNumber(value ?? 0) + " DBU hours", "Usage"]}
+                formatter={(value: number | undefined) => [formatNumber(value ?? 0) + " DBUs", "Usage"]}
                 contentStyle={{ backgroundColor: C.white, border: `1px solid ${C.hairline}`, borderRadius: "8px" }}
               />
               <Bar isAnimationActive={false} dataKey="value" radius={[0, 4, 4, 0]}>
@@ -1005,13 +1007,13 @@ export function CloudCostsView({
           <div>
             <h3 className="flex items-center gap-2 text-lg font-semibold text-gray-900">
               {cloudDisplayName} Cluster Leaderboard
-              <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wide" style={{ backgroundColor: C.amber, color: C.white }}>est.</span>
               <span className="inline-flex items-center group relative">
                 <svg className="h-3.5 w-3.5 text-gray-500 cursor-help" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                 </svg>
                 <span className="pointer-events-none absolute top-5 left-0 z-[9999] w-72 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-normal text-gray-600 opacity-0 shadow-lg transition-opacity group-hover:opacity-100">
-                  Estimated {cloudDisplayName} VM cost for cluster compute nodes, derived from DBU hours × cloud instance pricing ({cloudDisplayName === "GCP" ? "us-central1" : cloudDisplayName === "Azure" ? "East US" : "us-east-1"} on-demand rates). This is separate from Databricks DBU spend shown in the page header.
+                  Databricks DBU spend attributed to clusters. VM runtime and cloud
+                  infrastructure cost require the connected cloud billing export.
                 </span>
               </span>
             </h3>
@@ -1179,8 +1181,8 @@ export function CloudCostsView({
                 <th className="w-44 px-3 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Instance Types</th>
                 <th className="w-28 px-3 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500">
                   <div className="flex items-center justify-end gap-1">
-                    <span className="cursor-pointer hover:text-gray-700" onClick={() => handleSort("estimated_aws_cost")}>
-                      Cost {sortIcon("estimated_aws_cost")}
+                    <span className="cursor-pointer hover:text-gray-700" onClick={() => handleSort("databricks_spend")}>
+                      DBU Spend {sortIcon("databricks_spend")}
                     </span>
                     <div className="group relative">
                       <svg className="h-3.5 w-3.5 cursor-help text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -1198,8 +1200,8 @@ export function CloudCostsView({
                     </div>
                   </div>
                 </th>
-                <th className="w-28 cursor-pointer px-3 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500 hover:text-gray-700" onClick={() => handleSort("total_dbu_hours")}>
-                  DBU Hours {sortIcon("total_dbu_hours")}
+                <th className="w-28 cursor-pointer px-3 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500 hover:text-gray-700" onClick={() => handleSort("total_dbus")}>
+                  DBUs {sortIcon("total_dbus")}
                 </th>
                 <th className="w-16 cursor-pointer px-3 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500 hover:text-gray-700" onClick={() => handleSort("days_active")}>
                   Days {sortIcon("days_active")}
@@ -1291,8 +1293,8 @@ export function CloudCostsView({
                         )}
                       </div>
                     </td>
-                    <td className="whitespace-nowrap px-3 py-3 text-right text-sm font-medium text-gray-900">{formatCurrency(cluster.estimated_aws_cost)}</td>
-                    <td className="whitespace-nowrap px-3 py-3 text-right text-sm text-gray-600">{formatNumber(cluster.total_dbu_hours)}</td>
+                    <td className="whitespace-nowrap px-3 py-3 text-right text-sm font-medium text-gray-900">{formatCurrency(cluster.databricks_spend)}</td>
+                    <td className="whitespace-nowrap px-3 py-3 text-right text-sm text-gray-600">{formatNumber(cluster.total_dbus)}</td>
                     <td className="whitespace-nowrap px-3 py-3 text-right text-sm text-gray-600">{cluster.days_active}</td>
                     <td className="whitespace-nowrap px-3 py-3 text-right text-sm text-gray-500">{(cluster.percentage ?? 0).toFixed(1)}%</td>
                   </tr>
@@ -1303,9 +1305,9 @@ export function CloudCostsView({
               <tr>
                 <td colSpan={2} className="px-3 py-3 text-sm font-medium text-gray-700">Total ({sortedClusters.length} clusters)</td>
                 <td className="whitespace-nowrap px-3 py-3 text-right text-sm font-bold text-gray-900">
-                  {formatCurrency(data.total_estimated_cost)}
+                  {formatCurrency(data.total_databricks_spend)}
                 </td>
-                <td className="whitespace-nowrap px-3 py-3 text-right text-sm font-medium text-gray-700">{formatNumber(data.total_dbu_hours)}</td>
+                <td className="whitespace-nowrap px-3 py-3 text-right text-sm font-medium text-gray-700">{formatNumber(data.total_dbus)}</td>
                 <td colSpan={2}></td>
               </tr>
             </tfoot>

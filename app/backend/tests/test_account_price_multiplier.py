@@ -29,7 +29,11 @@ def test_multiplier_is_weighted_by_requested_range_and_workspaces(monkeypatch):
     assert "BETWEEN :start_date AND :end_date" in sql
     assert "IN ('111', '222')" in sql and "{workspace_filter}" not in sql
     # SKUs without a negotiated rate count at list rather than being dropped.
-    assert "COALESCE(ap.account_price, lp.pricing.default)" in sql
+    # Both prices are the ones in effect when each usage row occurred.
+    assert "COALESCE(account_price, list_price)" in sql
+    assert "TEMPORAL_LIST_PRICE_JOIN" in sql or "segment_winners" in sql
+    assert "FROM system.billing.account_prices candidate" in sql
+    assert "CURRENT_TIMESTAMP" not in sql
     assert out["available"] is True
     assert out["discount_percent"] == 20.0
     assert out["sku_count"] == 3 and out["priced_sku_count"] == 5

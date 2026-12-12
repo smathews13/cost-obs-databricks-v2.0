@@ -7,13 +7,11 @@ interface CloudConnection {
   tenant_id?: string;
   subscription_id?: string;
   client_id?: string;
-  client_secret?: string;
   aws_account_id?: string;
-  access_key_id?: string;
-  secret_access_key?: string;
   region?: string;
   project_id?: string;
-  service_account_key?: string;
+  secret_refs?: Record<string, { scope: string; key: string }>;
+  requires_secret_reconfiguration?: boolean;
   created_at?: string;
 }
 

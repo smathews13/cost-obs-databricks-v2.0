@@ -31,8 +31,6 @@ import argparse
 import math
 import os
 import random
-import time
-import uuid
 from datetime import date, timedelta
 
 # ---------------------------------------------------------------------------
@@ -465,7 +463,7 @@ def main() -> None:
             print(f"[synthetic-aws]   {i}/{len(insert_statements)} batches complete")
 
     print(f"[synthetic-aws] Done. {len(rows):,} rows written to {args.catalog}.{args.schema}.aws_cost_gold")
-    print(f"[synthetic-aws] Refresh the app and switch to 'Actual AWS Costs' in the Cloud Costs tab.")
+    print("[synthetic-aws] Refresh the app and switch to 'Actual AWS Costs' in the Cloud Costs tab.")
 
 
 if __name__ == "__main__":

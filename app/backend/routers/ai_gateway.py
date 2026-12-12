@@ -28,7 +28,6 @@ Cost model:
 from __future__ import annotations
 
 import logging
-import os
 from datetime import date, timedelta
 from typing import Any
 
@@ -43,42 +42,17 @@ from backend.db import (
     execute_query,
     source_scope_unavailable,
 )
+from backend.unity_gateway import gateway_usage_table
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# External model pricing constants (USD per 1 000 tokens, input / output)
-# These are estimates — update as model pricing changes.
-# ---------------------------------------------------------------------------
-_EXTERNAL_MODEL_PRICING: dict[str, dict[str, float]] = {
-    # OpenAI
-    "gpt-4o":                  {"input": 0.005,   "output": 0.015},
-    "gpt-4o-mini":             {"input": 0.00015,  "output": 0.0006},
-    "gpt-4-turbo":             {"input": 0.01,    "output": 0.03},
-    "gpt-3.5-turbo":           {"input": 0.0005,  "output": 0.0015},
-    # Anthropic
-    "claude-3-5-sonnet":       {"input": 0.003,   "output": 0.015},
-    "claude-3-5-haiku":        {"input": 0.0008,  "output": 0.004},
-    "claude-3-opus":           {"input": 0.015,   "output": 0.075},
-    # Mistral
-    "mistral-large":           {"input": 0.003,   "output": 0.009},
-    "mistral-small":           {"input": 0.001,   "output": 0.003},
-    # Gemini (Google)
-    "gemini-1.5-pro":          {"input": 0.00125, "output": 0.005},
-    "gemini-1.5-flash":        {"input": 0.000075,"output": 0.0003},
-    # Meta Llama (Databricks-hosted — 0 cost, DBU cost attributed via billing.usage)
-    "databricks-meta-llama":   {"input": 0.0,     "output": 0.0},
-    "meta-llama":              {"input": 0.0,     "output": 0.0},
-}
 
 _BUNDLE_TTL = cache_ttls.AIML_BUNDLE
 
 
 def _get_usage_table() -> str:
-    """Return the fully-qualified Unity Gateway derived table path from env."""
-    tbl = os.environ.get("AI_GATEWAY_USAGE_TABLE", "").strip()
-    return tbl
+    """Return the explicitly configured, governed Unity Gateway usage table."""
+    return gateway_usage_table()
 
 
 def _defaults(start_date: str | None, end_date: str | None) -> tuple[str, str]:
@@ -87,17 +61,6 @@ def _defaults(start_date: str | None, end_date: str | None) -> tuple[str, str]:
     if not start_date:
         start_date = (date.today() - timedelta(days=30)).isoformat()
     return start_date, end_date
-
-
-def _model_price(model_name: str) -> dict[str, float]:
-    """Look up per-1K-token pricing for a model. Best-effort prefix match."""
-    if not model_name:
-        return {"input": 0.0, "output": 0.0}
-    lower = model_name.lower()
-    for key, prices in _EXTERNAL_MODEL_PRICING.items():
-        if key in lower:
-            return prices
-    return {"input": 0.0, "output": 0.0}
 
 
 # ---------------------------------------------------------------------------
@@ -362,7 +325,7 @@ def _aggregate_gateway_rows(rows: list[dict]) -> dict[str, Any]:
     route_rows = _enrich_model_costs(sorted((_fin(v) for v in by_route.values()), key=lambda x: x["request_count"], reverse=True)[:100])
     user_rows = sorted((_fin(v) for v in by_user.values()), key=lambda x: x["request_count"], reverse=True)[:100]
     ts_rows = _annotate_costs(sorted((_fin(v) for v in ts.values()), key=lambda x: (x["usage_date"], x["model_name"])), {})
-    summary["total_estimated_cost_usd"] = round(sum(r.get("estimated_cost_usd", 0) for r in model_rows), 2)
+    summary["total_estimated_cost_usd"] = round(sum(r.get("estimated_cost_usd") or 0 for r in model_rows), 2)
     return {
         "summary": summary,
         "by_model": model_rows,
@@ -382,7 +345,7 @@ def _billing_by_date(billing_rows: list[dict]) -> dict[str, float]:
 
 
 def _annotate_costs(rows: list[dict], billing_by_date: dict) -> list[dict]:
-    """Attach estimated_cost_usd to timeseries rows from billing correlation + token pricing.
+    """Attach estimated_cost_usd to timeseries rows from billing correlation only.
 
     A day's billed serving cost is split across that day's model rows by token
     share (request share when tokens are absent), so the chart sums to the bill.
@@ -395,7 +358,6 @@ def _annotate_costs(rows: list[dict], billing_by_date: dict) -> list[dict]:
         day_requests[d] = day_requests.get(d, 0.0) + float(row.get("request_count") or 0)
     for row in rows:
         date_str = str(row.get("usage_date", ""))
-        model = str(row.get("model_name", "")).lower()
         if day_tokens.get(date_str):
             share = float(row.get("total_tokens") or 0) / day_tokens[date_str]
         elif day_requests.get(date_str):
@@ -403,39 +365,60 @@ def _annotate_costs(rows: list[dict], billing_by_date: dict) -> list[dict]:
         else:
             share = 0.0
         billing_cost = billing_by_date.get(date_str, 0.0) * share
-        prices = _model_price(model)
-        input_k = (row.get("input_tokens") or 0) / 1000.0
-        output_k = (row.get("output_tokens") or 0) / 1000.0
-        token_est = input_k * prices["input"] + output_k * prices["output"]
-        # If billing data is available use it; if token pricing is > 0 add it for external models
+        # Cost comes only from billing usage; token counts are never priced
+        # with hard-coded rates (P0-02).
         if billing_cost > 0:
             row["estimated_cost_usd"] = round(billing_cost, 4)
             row["cost_source"] = "billing"
-        elif token_est > 0:
-            row["estimated_cost_usd"] = round(token_est, 4)
-            row["cost_source"] = "token_estimate"
         else:
-            row["estimated_cost_usd"] = 0.0
+            row["estimated_cost_usd"] = None
             row["cost_source"] = "unavailable"
     return rows
 
 
 def _enrich_model_costs(rows: list[dict]) -> list[dict]:
-    """Add estimated cost to per-model rows using token pricing."""
+    """Per-model rows carry no dollar figure: gateway logs hold tokens, not cost.
+
+    Model and endpoint spend is billed through system.billing.usage and shown in
+    the Cost sub-tab; rows are marked unavailable instead of priced from tokens.
+    """
     for row in rows:
-        model = str(row.get("model_name", "")).lower()
-        prices = _model_price(model)
-        input_k = (row.get("input_tokens") or 0) / 1000.0
-        output_k = (row.get("output_tokens") or 0) / 1000.0
-        token_est = input_k * prices["input"] + output_k * prices["output"]
-        row["estimated_cost_usd"] = round(token_est, 4)
-        row["cost_source"] = "token_estimate" if token_est > 0 else "unavailable"
+        row["estimated_cost_usd"] = None
+        row["cost_source"] = "unavailable"
+        row["cost_unavailable_reason"] = "Gateway logs record tokens, not cost. Billed spend is in the Cost sub-tab."
     return rows
 
 
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
+
+def _usage_failure(exc: Exception | None) -> tuple[str, str]:
+    # Keep raw connector diagnostics in server logs; they can contain SQL and
+    # workspace details. Distinguish broken views from missing access.
+    error = str(exc).upper()
+    if any(code in error for code in ("DATATYPE_MISMATCH", "UNRESOLVED_COLUMN", "INCOMPATIBLE_VIEW_SCHEMA")):
+        return (
+            "usage_schema_mismatch",
+            "The Unity Gateway usage source has an incompatible schema. Ask its owner to refresh "
+            "the table or recreate the view with explicit usage columns.",
+        )
+    if any(code in error for code in ("INSUFFICIENT_PERMISSIONS", "PERMISSION_DENIED")):
+        return (
+            "usage_permission_denied",
+            "The app cannot read the Unity Gateway usage source. Ask its owner to check the app "
+            "service principal's catalog, schema, and SELECT grants.",
+        )
+    if any(code in error for code in ("TABLE_OR_VIEW_NOT_FOUND", "SCHEMA_NOT_FOUND", "CATALOG_NOT_FOUND")):
+        return (
+            "usage_source_not_found",
+            "The configured Unity Gateway usage source was not found. Check the configured table or view name.",
+        )
+    return (
+        "usage_query_failed",
+        "The Unity Gateway usage query failed. Retry and check the usage source and SQL warehouse if it persists.",
+    )
+
 
 @router.get("/status")
 async def get_ai_gateway_status() -> dict[str, Any]:
@@ -472,15 +455,14 @@ async def get_ai_gateway_status() -> dict[str, Any]:
                 }
             return {"configured": True, "accessible": True, "table": tbl, "total_rows": 0}
         except Exception as e:
+            logger.warning("Unity Gateway usage status probe failed for %s: %s", tbl, e)
+            reason, message = _usage_failure(e)
             return {
                 "configured": True,
                 "accessible": False,
                 "table": tbl,
-                "error": str(e),
-                "message": (
-                    "Table configured but not accessible. Check that the app SP has SELECT grant on the table, "
-                    "and that the table has been populated by the admin refresh job."
-                ),
+                "error": reason,
+                "message": message,
             }
 
     return await loop.run_in_executor(None, _probe)
@@ -700,7 +682,8 @@ def get_ai_gateway_dashboard_bundle(
 
     # Delta cache check
     ws_list = sorted(workspace_ids) if workspace_ids else []
-    cache_key = bundle_cache_key("ai-gateway-bundle", start_date, end_date, ws_list or None)
+    # Invalidate old results that may have cached an unsuccessful query as zero.
+    cache_key = bundle_cache_key(f"ai-gateway-bundle-v2:{tbl}", start_date, end_date, ws_list or None)
     cached = delta_cache_get(cache_key)
     if cached is not None:
         logger.info("ai-gateway-bundle: Delta cache hit")
@@ -749,8 +732,18 @@ def get_ai_gateway_dashboard_bundle(
         )
         billing_p: dict[str, Any] = {"start_date": start_date, "end_date": end_date, **billing_ws}
 
+        summary_error: Exception | None = None
+
+        def _query_summary():
+            nonlocal summary_error
+            try:
+                return execute_query(summary_sql, summary_p)
+            except Exception as exc:
+                summary_error = exc
+                raise
+
         results = execute_queries_parallel([
-            ("summary",  lambda: execute_query(summary_sql, summary_p)),
+            ("summary",  _query_summary),
             ("by_model", lambda: execute_query(model_sql, model_p)),
             ("by_route", lambda: execute_query(route_sql, route_p)),
             ("by_user",  lambda: execute_query(user_sql, user_p)),
@@ -758,7 +751,19 @@ def get_ai_gateway_dashboard_bundle(
             ("billing",  lambda: execute_query(billing_sql, billing_p)),
         ], timeout=90)
 
-        summary_rows = results.get("summary") or []
+        summary_rows = results.get("summary")
+        if summary_rows is None:
+            reason, detail = _usage_failure(summary_error)
+            return {
+                "configured": True,
+                "available": False,
+                "reason": reason,
+                "reason_detail": detail,
+                "table": tbl,
+                "start_date": start_date,
+                "end_date": end_date,
+            }
+
         model_rows = _enrich_model_costs(results.get("by_model") or [])
         route_rows = _enrich_model_costs(results.get("by_route") or [])
         user_rows = results.get("by_user") or []
@@ -782,7 +787,7 @@ def get_ai_gateway_dashboard_bundle(
             "total_output_tokens": s.get("total_output_tokens") or 0,
             "total_tokens": s.get("total_tokens") or 0,
             "avg_latency_ms": round(float(s.get("avg_latency_ms") or 0), 1),
-            "total_estimated_cost_usd": round(sum(r.get("estimated_cost_usd", 0) for r in model_rows), 2),
+            "total_estimated_cost_usd": round(sum(r.get("estimated_cost_usd") or 0 for r in model_rows), 2),
         }
 
         bundle = {

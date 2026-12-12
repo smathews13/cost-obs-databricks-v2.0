@@ -1,8 +1,10 @@
 """Import the Cost Reporting Genie Space using the pre-configured JSON."""
-import os
 import json
+import os
+
 import requests
 from databricks.sdk import WorkspaceClient
+
 
 def import_genie_space():
     """Import Genie Space using the Databricks Genie Import API."""
@@ -43,7 +45,7 @@ def import_genie_space():
     # Add warehouse_id to the configuration
     genie_config["warehouse_id"] = warehouse_id
 
-    print(f"\n📦 Importing Genie Space configuration...")
+    print("\n📦 Importing Genie Space configuration...")
     print(f"Title: {genie_config['title']}")
     print(f"Warehouse: {warehouse_id}")
 
@@ -67,7 +69,7 @@ def import_genie_space():
         space_data = response.json()
         space_id = space_data.get("space_id")
 
-        print(f"\n✅ Genie Space imported successfully!")
+        print("\n✅ Genie Space imported successfully!")
         print(f"Space ID: {space_id}")
         print(f"Title: {genie_config['title']}")
 
@@ -114,26 +116,26 @@ def import_genie_space():
         except Exception as perm_err:
             print(f"\n⚠️  Could not auto-grant permissions: {perm_err}")
 
-        print(f"\n📝 Next steps:")
+        print("\n📝 Next steps:")
         print(f"1. Visit the Genie Space: {host}/genie/{space_id}")
-        print(f"2. The space is pre-configured with:")
-        print(f"   - system.billing.usage")
-        print(f"   - system.billing.list_prices")
-        print(f"   - system.billing.account_prices")
-        print(f"   - system.access.workspaces_latest")
-        print(f"3. Restart the watch server:")
-        print(f"   pkill -f watch.sh")
-        print(f"   nohup ./watch.sh > /tmp/databricks-app-watch.log 2>&1 &")
-        print(f"4. Open the app and use the Genie Assistant tab!")
+        print("2. The space is pre-configured with:")
+        print("   - system.billing.usage")
+        print("   - system.billing.list_prices")
+        print("   - system.billing.account_prices")
+        print("   - system.access.workspaces_latest")
+        print("3. Restart the watch server:")
+        print("   pkill -f watch.sh")
+        print("   nohup ./watch.sh > /tmp/databricks-app-watch.log 2>&1 &")
+        print("4. Open the app and use the Genie Assistant tab!")
 
         return space_id
 
     except Exception as e:
         print(f"❌ Error importing Genie Space: {e}")
-        print(f"\nTroubleshooting:")
-        print(f"1. Ensure you have access to the Genie API (may require preview access)")
-        print(f"2. Check that your token has permission to create Genie Spaces")
-        print(f"3. Verify the warehouse_id is valid")
+        print("\nTroubleshooting:")
+        print("1. Ensure you have access to the Genie API (may require preview access)")
+        print("2. Check that your token has permission to create Genie Spaces")
+        print("3. Verify the warehouse_id is valid")
         raise
 
 if __name__ == "__main__":

@@ -1,92 +1,111 @@
-# Support Runbook — Cost Observability App
+# Support Runbook
 
-One-page incident reference. Start at the symptom that matches; follow the steps in order.
+v2.1 is field-supported, not covered by Databricks Support SLAs. Start with the
+failed layer and collect only the evidence needed for that symptom.
 
----
+## First checks
 
-## Symptom: Dashboard shows $0 / zero counts / "—" for all metrics
+1. Confirm the setup job's latest run and failed task.
+2. Confirm the Databricks App is `RUNNING`.
+3. Call `/api/health`, then `/api/setup/readiness?refresh=true`.
+4. In **Settings → Data & tables**, compare the warehouse build and Lakebase
+   sync watermarks.
+5. In **Settings → Debugger**, run diagnostics.
 
-**Root cause:** SP grants not applied after most recent deploy, OR readiness cache is stale.
+Do not rebuild or destroy resources before recording the failed task, readiness
+response, and watermarks.
 
-**Steps:**
-1. Check `GET /api/setup/readiness` → look at `overall` and `warehouse.granted`.
-2. If `warehouse.granted: false` → the SP needs CAN_USE on the SQL warehouse. Grant via: SQL Warehouses → [warehouse name] → Permissions → Add the SP (cannot be done via SQL).
-3. If any `core[]` item has `granted: false` → open **Settings → Permissions**, copy the **Section 1 grant bundle**, run it as a metastore admin. The SP client ID rotates on each git deploy; grants from the previous deploy are orphaned.
-4. After applying grants, click **Run Diagnostics** in **Settings → Debugger** to confirm all checks pass.
+## Setup job failed
 
-**Key fact:** SP client ID rotates on every git deploy. Grants must be re-applied after every deploy.
-
----
-
-## Symptom: KPI card shows "—" (not loading spinner, not 0)
-
-**Root cause:** A specific system table grant is denied. "—" is the correct unavailable state — it means the app detected the denial and is not silently showing zero.
-
-**Steps:**
-1. Hover over the "—" card — the tooltip shows which table is missing (e.g. `query.history grant required`).
-2. Go to **Settings → Permissions** → copy the Section 1 grant bundle.
-3. Run the grant as a metastore admin.
-4. After ~30 seconds the card will refresh automatically (cache invalidation fires on grant apply).
-
----
-
-## Symptom: Settings → Readiness shows "not_ready" after grants were applied
-
-**Root cause:** Readiness cache has not been invalidated, or the grant targeted the wrong SP.
-
-**Steps:**
-1. In **Settings → Permissions**, verify `SP Client ID` matches `DATABRICKS_CLIENT_ID` in the Apps UI → Environment Variables. If they differ, grants were applied to the old SP — re-apply to the current one.
-2. Click **Re-check Readiness** (or **Run SP Grants** which also invalidates the cache).
-3. If still stuck: call `GET /api/setup/readiness?refresh=true` to force a bypass-cache check.
-
----
-
-## Symptom: "Drop Tables" button is greyed out / disabled
-
-**Root cause:** The system is in a degraded state — one or more required tables have `exists: false`. This is intentional safety gate.
-
-**Resolution:**
-1. Go to **Settings → Debugger** → **Run Diagnostics** to identify which tables are missing.
-2. Fix the underlying issue (grant missing tables, rebuild) before dropping.
-3. If you must drop in a degraded state (emergency recovery), note: the button is disabled to prevent deepening an existing outage. Use the API directly with caution: `DELETE /api/setup/tables` — this requires a separate service account token.
-
----
-
-## Symptom: Settings → Debugger shows "Auth mode: user" but should be SP
-
-**Root cause:** A user OAuth token is in the request context (user is accessing via browser), which overrides SP identity for the permissions display.
-
-**This is expected behavior** — the debugger shows the requesting user's identity. To see the SP's identity, call the endpoint from a context without a forwarded token (e.g. curl with a PAT, not a browser session).
-
----
-
-## Symptom: Diagnostics check shows red for a warehouse check but warehouse exists
-
-**Root cause:** SP identity mismatch, or warehouse is in STOPPED state.
-
-**Steps:**
-1. In **Settings → Config**, check the warehouse source: `app_resource` (managed by Apps) vs. `http_path` (configured manually).
-2. If `http_path`, verify the warehouse is running and the SP has CAN_USE.
-3. If `app_resource`, verify the Apps environment has `DATABRICKS_WAREHOUSE_ID` set correctly.
-4. Click the **Grant SQL** button in the Debugger for the failing warehouse check to get the exact fix SQL.
-
----
-
-## API quick reference
-
-| Endpoint | Purpose |
+| Failed task | Check |
 |---|---|
-| `GET /api/setup/readiness` | Current readiness state (5-min cache) |
-| `GET /api/setup/readiness?refresh=true` | Force live re-check, bypass cache |
-| `GET /api/permissions/check` | Current user's table access (5-min cache) |
-| `GET /api/permissions/check?refresh=true` | Force live re-check |
-| `GET /api/settings/auth-status` | Current identity (auth mode, SP info) |
-| `GET /api/debug/run` | Run all diagnostics and return typed results |
+| `validate` | Profile/workspace, warehouse ID, catalog/schema, endpoint path, deployment target |
+| `bootstrap_lakebase` | Lakebase project/endpoint status, app binding, OAuth role/default privileges |
+| `migrate_delta` | Upgrade target, v1 state location, source read grants |
+| `build_gold` | Required system-table grants, catalog/schema DDL grants, warehouse capacity |
+| `seed_genie` | Space ID, space visibility, `CAN_RUN` grant; core app can continue without Genie |
+| `setup_usage_policy` | Account ID and account-level privilege; assess whether this optional capability may remain degraded |
+| `verify` | Read the specific failed readiness assertion; do not assume earlier tasks failed |
 
----
+After fixing the prerequisite, rerun `cost_obs_setup` with the same target,
+profile, and variables.
 
-## Escalation path
+## App is not running
 
-1. **App admin** — apply SP grant bundle, check warehouse permissions.
-2. **Metastore admin** — apply system table grants (`GRANT SELECT ON TABLE system.* TO ...`).
-3. **Databricks Support** — if `system.*` tables are not visible to any principal in the workspace, the workspace may not have system table access enabled at the account level.
+- Inspect the Apps deployment status and startup logs.
+- Confirm the deployed source contains the committed `app/static` frontend.
+- Confirm the SQL warehouse and Lakebase bindings exist.
+- Confirm `ENDPOINT_NAME` is a full
+  `projects/.../branches/production/endpoints/primary` path.
+- Confirm the command starts `backend.app:app` with two workers.
+
+Do not run a frontend build in the customer workspace.
+
+## Dashboard is empty or unavailable
+
+1. Check readiness for core `system.billing` grants.
+2. Choose a date range known to contain usage.
+3. Check warehouse gold row counts and build watermark.
+4. Check Lakebase sync watermark.
+5. If Lakebase is failing, set `COST_OBS_LAKEBASE_READ=off` only as a temporary
+   diagnostic/recovery action; redeploy the bundle to make a durable change.
+
+An empty Lakebase copy should fall back to warehouse gold. If both copies are
+empty, fix the build/source problem rather than clearing caches repeatedly.
+
+## Data is stale
+
+- Billing system tables can lag by minutes to hours.
+- If the warehouse build watermark is stale, inspect the scheduled rebuild.
+- If build is current but Lakebase sync is stale, inspect per-table sync status.
+- If both are current, clear the affected tab cache from the app; do not run a
+  full rebuild for a response-cache issue.
+
+## Source-label filter fails
+
+Source-label filters intentionally use warehouse unified views.
+
+- Confirm the shared source is registered and its catalog/schema are readable.
+- Confirm the selected source publishes the gold table required by the tab.
+- Confirm the warehouse is available even when unfiltered Lakebase reads work.
+- Treat a typed capability-unavailable response as expected for a partial
+  share.
+
+## Genie is unavailable
+
+- Static Genie cost reporting depends on billing gold, not a Genie space.
+- Ask Genie requires a stored/configured space ID and user access to the space
+  and curated tables.
+- Verify setup's `seed_genie` task and the signed-in user's permissions.
+- Do not replace user-authenticated Ask Genie with app-service-principal calls
+  as a troubleshooting shortcut.
+
+## Unity Gateway is unavailable
+
+- AI/ML cost views can work from billing gold without token telemetry.
+- Request/token/latency views require the configured administrator-managed
+  derived usage table.
+- Catalog inventory depends on workspace API permissions and can differ from
+  usage coverage.
+- Follow [Unity Gateway setup](AI_GATEWAY_SETUP.md).
+
+## Permission failures
+
+Use [Permissions](PERMISSIONS.md). Verify the failing principal: dashboard and
+build paths normally use the app service principal; Ask Genie and selected
+identity operations are user-context exceptions.
+
+## Escalation package
+
+Provide:
+
+- source commit, bundle target, and app name;
+- setup run ID and failed task;
+- app deployment state;
+- redacted readiness/diagnostics output;
+- warehouse build and Lakebase sync watermarks;
+- affected tab, date range, workspace/source-label filters;
+- whether warehouse-only mode changes the symptom.
+
+Never include tokens, database credentials, webhook secrets, or customer data
+rows.

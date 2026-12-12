@@ -78,10 +78,13 @@ export interface AppSettings {
   alertSpikePercent: number;
   alertDailyBudget: number;
   alertWorkspaceBudget: number;
-  slackWebhookUrl: string;
+  slackSecretScope: string;
+  slackSecretKey: string;
   enableAppHostingComparison: boolean;
   enableAccuracyChecks: boolean;
   anonymizeUsers: boolean;
+  maskIdentities: boolean;
+  maskQueryText: boolean;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -105,10 +108,13 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   alertSpikePercent: 20,
   alertDailyBudget: 50000,
   alertWorkspaceBudget: 10000,
-  slackWebhookUrl: "",
+  slackSecretScope: "",
+  slackSecretKey: "",
   enableAppHostingComparison: false,
   enableAccuracyChecks: false,
   anonymizeUsers: false,
+  maskIdentities: false,
+  maskQueryText: false,
 };
 
 const APP_SETTINGS_KEY = "coc-app-settings";

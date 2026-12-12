@@ -26,6 +26,30 @@ def test_pick_usage_columns_prefers_unity_schema():
         assert usage_schema_label("main.cost.ai_gateway") == "unity"
 
 
+def test_usage_table_requires_an_explicit_source(monkeypatch):
+    from backend.routers.ai_gateway import _get_usage_table
+
+    monkeypatch.delenv("AI_GATEWAY_USAGE_TABLE", raising=False)
+    monkeypatch.setenv("COST_OBS_CATALOG", "customer")
+    monkeypatch.setenv("COST_OBS_SCHEMA", "cost_obs")
+    assert _get_usage_table() == ""
+    monkeypatch.setenv("AI_GATEWAY_USAGE_TABLE", "customer.cost_obs.ai_gateway_usage_shared")
+    assert _get_usage_table() == "customer.cost_obs.ai_gateway_usage_shared"
+
+
+def test_disabled_bundle_gateway_neither_probes_nor_builds_usage(monkeypatch):
+    from backend.materialized_views_remaining import ai_gateway_build_sql
+    from backend.routers.ai_gateway import _get_usage_table
+
+    monkeypatch.setenv("COST_OBS_CATALOG", "customer")
+    monkeypatch.setenv("COST_OBS_SCHEMA", "cost_obs")
+    monkeypatch.setenv("AI_GATEWAY_USAGE_TABLE", "disabled")
+    with patch("backend.unity_gateway.pick_usage_columns") as columns:
+        assert _get_usage_table() == ""
+        assert ai_gateway_build_sql() is None
+        columns.assert_not_called()
+
+
 def test_pick_usage_columns_falls_back_to_legacy():
     rows = [
         {"col_name": "timestamp"},

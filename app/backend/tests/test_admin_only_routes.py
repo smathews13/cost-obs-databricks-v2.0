@@ -19,7 +19,6 @@ ADMIN_ONLY = [
     ("POST", "/api/setup/ensure-catalog"),
     ("POST", "/api/setup/ensure-schema"),
     ("POST", "/api/setup/grant-catalog-access"),
-    ("POST", "/api/setup/generate-token"),
     ("DELETE", "/api/setup/drop-materialized-views"),
     ("POST", "/api/setup/mv-overrides"),
     ("POST", "/api/setup/bootstrap-admin"),

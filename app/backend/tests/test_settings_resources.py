@@ -1,7 +1,6 @@
 """Ported Settings coverage for owner persona, SP object ID, and resources inventory."""
 
 import asyncio
-import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -78,13 +77,18 @@ def test_resource_unified_views_use_lakebase_registry_not_warehouse(monkeypatch)
     assert queries == []
 
 
-def test_resources_returns_other_sections_when_apps_api_times_out(monkeypatch):
-    async def slow_links():
-        time.sleep(1.0)
-        return {"app_name": "too-late"}
+def test_resource_call_cancels_pending_work_after_its_deadline(monkeypatch):
+    async def check():
+        pending = asyncio.get_running_loop().create_future()
+        result = await settings._bounded_resource_call("app_links", pending, {})
+        assert result == ({}, {"available": False, "reason": "temporarily_unavailable"})
+        assert pending.cancelled()
 
-    monkeypatch.setattr(settings, "_RESOURCES_SUBSECTION_TIMEOUT_SECONDS", 0.3)
-    monkeypatch.setattr(settings, "_RESOURCES_ENDPOINT_DEADLINE_SECONDS", 2.0)
+    monkeypatch.setattr(settings, "_RESOURCES_SUBSECTION_TIMEOUT_SECONDS", 0)
+    asyncio.run(check())
+
+
+def test_resources_returns_other_sections_when_apps_api_times_out(monkeypatch):
     monkeypatch.setenv("DATABRICKS_APP_NAME", "cost-obs")
     monkeypatch.setattr(settings, "get_app_config", AsyncMock(return_value={
         "storage_location": {"catalog": "catalog", "schema": "schema"},
@@ -92,7 +96,7 @@ def test_resources_returns_other_sections_when_apps_api_times_out(monkeypatch):
         "version": {},
     }))
     monkeypatch.setattr(settings, "get_auth_status_endpoint", AsyncMock(return_value={}))
-    monkeypatch.setattr(settings, "get_app_links", slow_links)
+    monkeypatch.setattr(settings, "get_app_links", AsyncMock(side_effect=TimeoutError))
     monkeypatch.setattr(settings, "_resource_shared_source_metadata", lambda: [])
     monkeypatch.setattr(settings, "_resource_connection_metadata", lambda: [])
     monkeypatch.setattr(settings, "_resource_unified_views", lambda: [])
@@ -136,17 +140,9 @@ def test_resources_returns_other_sections_when_apps_api_times_out(monkeypatch):
 def test_resources_keeps_fast_inventory_when_one_sql_subsection_times_out(
     monkeypatch,
 ):
-    # The app imports these at startup; load them here so a cold first import
-    # does not count against the endpoint deadline when this test runs alone.
-    import backend.db  # noqa: F401
-    import backend.materialized_views  # noqa: F401
+    def timed_out_sources():
+        raise TimeoutError
 
-    def slow_sources():
-        time.sleep(1.2)
-        return [{"label": "too-late"}]
-
-    monkeypatch.setattr(settings, "_RESOURCES_SUBSECTION_TIMEOUT_SECONDS", 0.5)
-    monkeypatch.setattr(settings, "_RESOURCES_ENDPOINT_DEADLINE_SECONDS", 0.8)
     monkeypatch.setattr(settings, "get_app_config", AsyncMock(return_value={
         "storage_location": {},
         "warehouse": None,
@@ -154,7 +150,7 @@ def test_resources_keeps_fast_inventory_when_one_sql_subsection_times_out(
     }))
     monkeypatch.setattr(settings, "get_auth_status_endpoint", AsyncMock(return_value={}))
     monkeypatch.setattr(settings, "get_app_links", AsyncMock(return_value={}))
-    monkeypatch.setattr(settings, "_resource_shared_source_metadata", slow_sources)
+    monkeypatch.setattr(settings, "_resource_shared_source_metadata", timed_out_sources)
     monkeypatch.setattr(
         settings,
         "_resource_connection_metadata",

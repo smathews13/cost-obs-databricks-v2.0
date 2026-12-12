@@ -15,11 +15,11 @@ if env_file.exists():
                 key, value = line.split("=", 1)
                 os.environ[key] = value
 
-from server.db import execute_query, execute_queries_parallel
+from server.db import execute_queries_parallel, execute_query
 from server.queries import (
-    BILLING_SUMMARY,
     BILLING_BY_PRODUCT,
     BILLING_BY_WORKSPACE,
+    BILLING_SUMMARY,
 )
 
 # Setup logging

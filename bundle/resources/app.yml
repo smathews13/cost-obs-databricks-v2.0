@@ -4,6 +4,10 @@ resources:
       name: ${var.app_name}
       description: Cost Observability App — V2
       source_code_path: ../../app
+      # Ask Genie is fail-closed OBO: the platform must mint the signed-in
+      # user's delegated Genie token. The app never falls back to its SP.
+      user_api_scopes:
+        - genie
       config:
         command:
           - uvicorn
@@ -30,6 +34,10 @@ resources:
             value: ${var.lakebase_read_mode}
           - name: COST_OBS_SETUP_JOB_ID
             value: ${resources.jobs.cost_obs_setup.id}
+          - name: COST_OBS_DEPLOYMENT_PATH
+            value: bundle
+          - name: COST_OBS_BUNDLE_TARGET
+            value: ${bundle.target}
           # Usage tracking (dbdemos-tracker): off unless a target turns it on (only the Databricks demo does).
           - name: DBDEMOS_TRACKER_DISABLED
             value: ${var.dbdemos_tracker_disabled}

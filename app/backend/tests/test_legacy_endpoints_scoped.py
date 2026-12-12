@@ -41,6 +41,7 @@ def sent(monkeypatch):
     monkeypatch.setattr(billing, "_check_mv_available", lambda: True)
     monkeypatch.setattr(billing, "source_scope_unavailable", lambda *a, **k: None)
     monkeypatch.setattr(billing, "get_workspace_client", _no_sdk)
+    monkeypatch.setattr(billing, "get_host_url", lambda: "https://unit-test.example.invalid")
     monkeypatch.setattr(billing, "execute_queries_parallel", lambda qs, timeout=None: {k: fn() for k, fn in qs})
     monkeypatch.setattr(lakebase_read, "gold_read", _gold)
     monkeypatch.setattr(lakebase_read, "warehouse_view_fallback", lambda: True)

@@ -18,6 +18,7 @@ from backend import workspace_filter as wf
 from backend.db import (
     apply_mv_overrides,
     bundle_cache_key,
+    capture_dashboard_scope,
     delta_cache_get,
     delta_cache_put,
     execute_queries_parallel,
@@ -1202,8 +1203,8 @@ async def get_apps_dashboard_bundle(
         if _dkey not in _apps_bundle_inflight:
             _apps_bundle_inflight.add(_dkey)
             threading.Thread(
-                target=_compute_apps_bundle,
-                args=(params, id_list, active_only, _dkey),
+                target=capture_dashboard_scope().run,
+                args=(_compute_apps_bundle, params, id_list, active_only, _dkey),
                 daemon=True,
                 name="apps-bundle-bg",
             ).start()
@@ -1449,6 +1450,39 @@ _THUMBNAIL_PATHS = [
 ]
 
 
+_APPS_HOST_SUFFIX = ".databricksapps.com"
+
+
+def _safe_app_origin(url: str) -> str:
+    """Return ``https://host`` for a Databricks Apps URL, else "".
+
+    Thumbnails are fetched with workspace credentials, so only plain HTTPS
+    origins on the Databricks Apps domain are allowed: no userinfo, port,
+    query or fragment.
+    """
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port
+    except ValueError:
+        return ""
+    host = (parts.hostname or "").lower().rstrip(".")
+    if (
+        parts.scheme != "https"
+        or not host.endswith(_APPS_HOST_SUFFIX)
+        or host == _APPS_HOST_SUFFIX.lstrip(".")
+        or parts.username is not None
+        or parts.password is not None
+        or port not in (None, 443)
+        or parts.query
+        or parts.fragment
+        or parts.path not in ("", "/")
+    ):
+        return ""
+    return f"https://{host}"
+
+
 @router.get("/thumbnail")
 async def get_app_thumbnail(
     app_id: str = Query(..., description="App UUID"),
@@ -1475,7 +1509,12 @@ async def get_app_thumbnail(
         _thumbnail_cache_time[app_id] = now
         return Response(status_code=404)
 
-    app_url = entry["url"].rstrip("/")
+    app_url = _safe_app_origin(str(entry["url"]))
+    if not app_url:
+        logger.warning("Refusing thumbnail fetch for app %s: URL is not a Databricks Apps origin", app_id)
+        _thumbnail_cache[app_id] = None
+        _thumbnail_cache_time[app_id] = now
+        return Response(status_code=404)
 
     # Build multiple auth approaches to try
     auth_headers_list: list[dict[str, str]] = []
@@ -1498,7 +1537,8 @@ async def get_app_thumbnail(
         auth_headers_list.append({"Authorization": f"Bearer {app_token}"})
 
     # Try each thumbnail path with each auth approach
-    async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
+    # Never follow redirects: a redirect could carry the bearer token elsewhere.
+    async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
         for path in _THUMBNAIL_PATHS:
             for headers in auth_headers_list:
                 try:

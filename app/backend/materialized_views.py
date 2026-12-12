@@ -26,6 +26,7 @@ from contextvars import ContextVar
 from datetime import date
 
 from backend.db import execute_query, get_catalog_schema
+from backend.queries.pricing import apply_temporal_list_price_joins
 
 logger = logging.getLogger(__name__)
 
@@ -417,14 +418,6 @@ cpq_warehouse_usage AS (
     AND usage_end_time <= (SELECT MAX(selected_end_time) FROM table_boundaries)
 ),
 
-prices AS (
-  SELECT
-    coalesce(price_end_time, date_add(current_date, 1)) as coalesced_price_end_time,
-    *
-  FROM system.billing.list_prices
-  WHERE currency_code = 'USD'
-),
-
 filtered_warehouse_usage AS (
   SELECT
     u.warehouse_id warehouse_id,
@@ -433,10 +426,7 @@ filtered_warehouse_usage AS (
     u.usage_quantity AS dbus,
     (CAST(p.pricing.default AS FLOAT) * dbus) AS usage_dollars
   FROM cpq_warehouse_usage AS u
-  LEFT JOIN prices as p
-    ON u.sku_name=p.sku_name
-    AND u.usage_unit=p.usage_unit
-    AND (u.usage_end_time between p.price_start_time and p.coalesced_price_end_time)
+  /* TEMPORAL_LIST_PRICE_JOIN */
 ),
 
 table_bound_expld AS (
@@ -1048,13 +1038,13 @@ from backend.materialized_views_extra import (  # noqa: E402 — imported late t
 
 _TABLE_REFRESH_CONFIG.update(EXTRA_TABLE_REFRESH)
 
-# Cloud invoice gold is only valid when CUR / Cost Management / GCP export
-# is connected, and dashboard objects need system.dashboards, which some
-# metastores lack. A missing source must not fail the whole rebuild.
+# Cloud invoices, dashboard objects, and Unity Gateway usage depend on
+# optional sources. A missing source must not fail the whole rebuild.
 OPTIONAL_GOLD_TABLES = frozenset({
     "daily_cloud_actuals",
     "daily_azure_actuals",
     "daily_gcp_actuals",
+    "daily_ai_gateway",
     "use_case_dashboard_objects",
 })
 
@@ -1068,7 +1058,6 @@ def gold_refresh_status(table_name: str, exc: BaseException | None = None, ok: s
         "TABLE_OR_VIEW_NOT_FOUND" in msg
         or "42P01" in msg
         or "cannot be found" in msg.lower()
-        or "table or view" in msg.lower()
     )
     if table_name in OPTIONAL_GOLD_TABLES and missing:
         return "skipped: optional source not connected"
@@ -1790,6 +1779,13 @@ def create_materialized_views(catalog: str | None = None, schema: str | None = N
                 if isinstance(result, dict):
                     result["lakebase_sync"] = {"skipped": True, "error": str(e)}
         return result
+
+
+# Materialize historical prices before CREATE/MERGE/share maps capture these
+# templates. This also upgrades older inline current-price joins in one place.
+for _query_name, _query_value in tuple(globals().items()):
+    if isinstance(_query_value, str) and "system.billing.list_prices" in _query_value:
+        globals()[_query_name] = apply_temporal_list_price_joins(_query_value)
 
 
 # Warehouse CREATE SQL for the core gold tables (system.* → Unity Catalog).

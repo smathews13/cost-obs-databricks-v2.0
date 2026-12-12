@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import os
+from backend.queries.pricing import apply_temporal_list_price_joins
 
 _PRICE_JOIN = """
 LEFT JOIN system.billing.list_prices p
@@ -362,10 +362,19 @@ _INFRA_BODY = """
     MAX(ci.cluster_source) AS cluster_source,
     MAX(wsl.workspace_name) AS workspace_name,
     MAX(uf.cloud) AS cloud,
-    SUM(uf.estimated_dbu_hours) AS total_dbu_hours
+    SUM(uf.total_dbus) AS total_dbus,
+    SUM(uf.total_spend) AS total_spend
   FROM (
-    SELECT u.usage_date, u.workspace_id, u.usage_metadata.cluster_id AS cluster_id, u.cloud, u.usage_quantity AS estimated_dbu_hours
+    SELECT
+      u.usage_date,
+      u.workspace_id,
+      u.usage_metadata.cluster_id AS cluster_id,
+      u.cloud,
+      u.usage_quantity AS total_dbus,
+      u.usage_quantity * COALESCE(p.pricing.default, 0) AS total_spend
     FROM system.billing.usage u
+    LEFT JOIN system.billing.list_prices p
+      ON u.sku_name = p.sku_name AND u.cloud = p.cloud AND p.price_end_time IS NULL
     WHERE {date_pred} AND u.usage_quantity > 0 AND u.usage_metadata.cluster_id IS NOT NULL
       AND u.billing_origin_product NOT IN ('SQL', 'DLT')
   ) uf
@@ -609,6 +618,12 @@ MERGE_DAILY_AI_GATEWAY = _MERGE_DAILY_AI_GATEWAY_TMPL.format(
     **_UNITY_GATEWAY_SQL_DEFAULTS,
 )
 
+# Render temporal joins before the exported CREATE/MERGE maps capture values.
+for _query_name, _query_value in tuple(globals().items()):
+    if isinstance(_query_value, str) and "system.billing.list_prices" in _query_value:
+        globals()[_query_name] = apply_temporal_list_price_joins(_query_value)
+
+
 REMAINING_TABLE_REFRESH = {
     "daily_user_spend": {
         "reprocess_days": 14,
@@ -703,16 +718,17 @@ def ai_gateway_build_sql() -> tuple[str, str] | None:
     Called at build time, not import time, so app startup never waits on a
     warehouse SHOW COLUMNS and legacy-schema tables get their real columns.
     """
-    tbl = os.environ.get("AI_GATEWAY_USAGE_TABLE", "").strip()
-    if not tbl:
-        return None
     create, merge, _ = remaining_tables(probe_columns=True)
+    if "daily_ai_gateway" not in create:
+        return None
     return create["daily_ai_gateway"], merge["daily_ai_gateway"]
 
 
 def remaining_tables(probe_columns: bool = False) -> tuple[dict, dict, dict]:
     """Include Unity Gateway gold only when the shared usage table is configured."""
     from backend.materialized_views_viewer import viewer_tables
+    from backend.unity_gateway import gateway_usage_table, pick_usage_columns
+
     _v_create, _v_merge, _v_refresh = viewer_tables()
     create = dict(REMAINING_CREATE)
     create.update(_v_create)
@@ -720,11 +736,10 @@ def remaining_tables(probe_columns: bool = False) -> tuple[dict, dict, dict]:
     merge.update(_v_merge)
     refresh = dict(REMAINING_TABLE_REFRESH)
     refresh.update(_v_refresh)
-    tbl = os.environ.get("AI_GATEWAY_USAGE_TABLE", "").strip()
+    tbl = gateway_usage_table()
     if tbl:
         aliases = dict(_UNITY_GATEWAY_SQL_DEFAULTS)
         if probe_columns:
-            from backend.unity_gateway import pick_usage_columns
             aliases.update(pick_usage_columns(tbl))
         create["daily_ai_gateway"] = _CREATE_DAILY_AI_GATEWAY_TMPL.format(
             catalog="{catalog}",
@@ -883,23 +898,25 @@ GROUP BY agent_name ORDER BY total_spend DESC
 SELECT cluster_id, MAX(cluster_name) AS cluster_name, MAX(driver_instance_type) AS driver_instance_type,
   MAX(worker_instance_type) AS worker_instance_type, MAX(cluster_source) AS cluster_source,
   MAX(workspace_id) AS workspace_id, MAX(workspace_name) AS workspace_name, MAX(cloud) AS cloud,
-  SUM(total_dbu_hours) AS total_dbu_hours, COUNT(DISTINCT usage_date) AS days_active
+  SUM(total_dbus) AS total_dbus, SUM(total_spend) AS total_spend,
+  COUNT(DISTINCT usage_date) AS days_active
 FROM `{catalog}`.`{schema}`.`daily_infra_cluster_spend`
 WHERE usage_date BETWEEN :start_date AND :end_date {ws_filter}
-GROUP BY cluster_id ORDER BY total_dbu_hours DESC LIMIT 100
+GROUP BY cluster_id ORDER BY total_spend DESC LIMIT 100
 """,
     "infra_timeseries": """
-SELECT usage_date, MAX(cloud) AS cloud, SUM(total_dbu_hours) AS total_dbu_hours
+SELECT usage_date, MAX(cloud) AS cloud, SUM(total_dbus) AS total_dbus,
+  SUM(total_spend) AS total_spend
 FROM `{catalog}`.`{schema}`.`daily_infra_cluster_spend`
 WHERE usage_date BETWEEN :start_date AND :end_date {ws_filter}
 GROUP BY usage_date ORDER BY usage_date
 """,
     "infra_summary": """
-SELECT SUM(total_dbu_hours) AS total_cost, AVG(daily_clusters) AS avg_clusters_per_day,
-  CASE WHEN AVG(daily_clusters) > 0 THEN AVG(daily_cost / daily_clusters) ELSE 0 END AS avg_cost_per_cluster,
+SELECT SUM(daily_spend) AS total_cost, AVG(daily_clusters) AS avg_clusters_per_day,
+  CASE WHEN AVG(daily_clusters) > 0 THEN AVG(daily_spend / daily_clusters) ELSE 0 END AS avg_cost_per_cluster,
   COUNT(*) AS days_in_range
 FROM (
-  SELECT usage_date, SUM(total_dbu_hours) AS daily_cost, COUNT(DISTINCT cluster_id) AS daily_clusters
+  SELECT usage_date, SUM(total_spend) AS daily_spend, COUNT(DISTINCT cluster_id) AS daily_clusters
   FROM `{catalog}`.`{schema}`.`daily_infra_cluster_spend`
   WHERE usage_date BETWEEN :start_date AND :end_date {ws_filter}
   GROUP BY usage_date

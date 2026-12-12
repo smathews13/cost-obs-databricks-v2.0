@@ -68,7 +68,7 @@ CREATE INDEX IF NOT EXISTS alert_events_alert_id_idx ON alert_events (alert_id, 
 CREATE TABLE IF NOT EXISTS user_permissions (
     subject_id    TEXT        PRIMARY KEY,  -- SP client_id or user email
     subject_type  TEXT        NOT NULL,     -- 'sp' | 'user' | 'group'
-    role          TEXT        NOT NULL,     -- 'admin' | 'viewer'
+    role          TEXT        NOT NULL,     -- 'owner' | 'admin' | 'consumer'
     granted_by    TEXT,
     granted_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -97,7 +97,8 @@ CREATE TABLE IF NOT EXISTS workspace_cache (
 );
 
 -- ── Cloud cost connections (replaces UC app_cloud_connections) ────────────────
--- Provider-specific credentials/config live in the JSONB `config` column.
+-- Provider metadata and governed secret scope/key references live in `config`.
+-- Plaintext credentials are forbidden.
 
 CREATE TABLE IF NOT EXISTS cloud_connections (
     id            TEXT        PRIMARY KEY,

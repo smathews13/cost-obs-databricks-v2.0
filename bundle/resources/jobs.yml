@@ -32,10 +32,11 @@ resources:
               COST_OBS_CATALOG: ${var.catalog}
               COST_OBS_SCHEMA: ${var.schema}
               APP_NAME: ${var.app_name}
+              INSTALLER_EMAIL: ${workspace.current_user.userName}
           environment_key: default
 
         - task_key: migrate_delta
-          description: Migrate historical data from Delta tables into Lakebase (idempotent)
+          description: Migrate supported v1 app state from Delta into Lakebase (idempotent)
           depends_on:
             - task_key: bootstrap_lakebase
           notebook_task:
@@ -56,7 +57,7 @@ resources:
             a Settings rebuild.
           timeout_seconds: 14400
           depends_on:
-            - task_key: bootstrap_lakebase
+            - task_key: migrate_delta
           notebook_task:
             notebook_path: ${workspace.root_path}/files/setup/notebooks/02c_build_gold
             source: WORKSPACE
@@ -85,6 +86,7 @@ resources:
               DEPLOYMENT_MODE: ${var.deployment_mode}
               # Empty GENIE_SPACE_ID: seed_genie creates (or reuses) the cost-obs space.
               GENIE_SPACE_ID: ${var.genie_space_id}
+              ENABLE_GENIE: ${var.enable_genie}
               # APP_NAME lets seed_genie resolve the app SP's client_id to grant
               # it CAN_RUN on the Genie space at runtime (binding is not in the DAB).
               APP_NAME: ${var.app_name}
@@ -103,6 +105,9 @@ resources:
               COST_OBS_CATALOG: ${var.catalog}
               COST_OBS_SCHEMA: ${var.schema}
               DEPLOYMENT_MODE: ${var.deployment_mode}
+              ENABLE_USAGE_POLICY: ${var.enable_usage_policy}
+              USAGE_POLICY_NAME: ${var.usage_policy_name}
+              DATABRICKS_ACCOUNT_ID: ${var.databricks_account_id}
           environment_key: default
 
         - task_key: verify
@@ -121,6 +126,10 @@ resources:
               COST_OBS_SCHEMA: ${var.schema}
               DEPLOYMENT_MODE: ${var.deployment_mode}
               APP_NAME: ${var.app_name}
+              BUNDLE_TARGET: ${bundle.target}
+              BUNDLE_COMMIT: ${bundle.git.commit}
+              ENABLE_GENIE: ${var.enable_genie}
+              ENABLE_USAGE_POLICY: ${var.enable_usage_policy}
           environment_key: default
 
       environments:
@@ -130,6 +139,77 @@ resources:
             dependencies:
               - psycopg[binary]
               - psycopg_pool
-              - databricks-sql-connector==3.7.4
+              - databricks-sql-connector==4.11.0
+              - oauthlib>=4.0.1
+              - thrift>=0.24.0
+              - idna>=3.15
+              - requests>=2.33.0
+              - cachetools==7.0.0
+              - databricks-sdk==0.155.0
+
+    cost_obs_retire_v1:
+      name: cost-obs-retire-v1
+      description: >
+        Run once after v2 is accepted and v1 is retired. Removes plaintext
+        credentials left in the v1 Delta tables, verifies none remain, vacuums,
+        and records a report in setup_state. Not part of cost_obs_setup, so v1
+        stays a working rollback target until you choose to retire it.
+      tasks:
+        - task_key: retire_v1_secrets
+          notebook_task:
+            notebook_path: ${workspace.root_path}/files/setup/notebooks/06_retire_v1_secrets
+            source: WORKSPACE
+            base_parameters:
+              ENDPOINT_NAME: ${var.lakebase_endpoint_name}
+              COST_OBS_CATALOG: ${var.catalog}
+              COST_OBS_SCHEMA: ${var.schema}
+          environment_key: default
+      environments:
+        - environment_key: default
+          spec:
+            client: "1"
+            dependencies:
+              - psycopg[binary]
+              - psycopg_pool
+              - databricks-sql-connector==4.11.0
+              - oauthlib>=4.0.1
+              - thrift>=0.24.0
+              - idna>=3.15
+              - requests>=2.33.0
+              - cachetools==7.0.0
+              - databricks-sdk==0.155.0
+
+    cost_obs_rollback_to_v1:
+      name: cost-obs-rollback-to-v1
+      description: >
+        Roll back a v1 to v2 cutover after routing users back to v1. Records the
+        rollback in setup_state and clears the v2 migration checkpoints so the
+        next upgrade run re-reads v1's current state. v1 is never modified.
+      parameters:
+        - name: ROLLBACK_REASON
+          default: ""
+      tasks:
+        - task_key: rollback_to_v1
+          notebook_task:
+            notebook_path: ${workspace.root_path}/files/setup/notebooks/07_rollback_to_v1
+            source: WORKSPACE
+            base_parameters:
+              ENDPOINT_NAME: ${var.lakebase_endpoint_name}
+              COST_OBS_CATALOG: ${var.catalog}
+              COST_OBS_SCHEMA: ${var.schema}
+              ROLLBACK_REASON: "{{job.parameters.ROLLBACK_REASON}}"
+          environment_key: default
+      environments:
+        - environment_key: default
+          spec:
+            client: "1"
+            dependencies:
+              - psycopg[binary]
+              - psycopg_pool
+              - databricks-sql-connector==4.11.0
+              - oauthlib>=4.0.1
+              - thrift>=0.24.0
+              - idna>=3.15
+              - requests>=2.33.0
               - cachetools==7.0.0
               - databricks-sdk==0.155.0

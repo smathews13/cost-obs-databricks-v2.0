@@ -2,6 +2,7 @@
 import os
 import sys
 
+
 def setup_genie_space():
     """Provide instructions and help set up Genie Space."""
 
@@ -80,7 +81,7 @@ Common Queries:
     print("2. Copy the Space ID (looks like: 01f0fada534f16b19656a2e3ebd0f46e)")
     print("3. Run this script again with the Space ID:")
     print()
-    print(f"   uv run python scripts/setup_genie_space.py <space-id>")
+    print("   uv run python scripts/setup_genie_space.py <space-id>")
     print()
     print("=" * 80)
 

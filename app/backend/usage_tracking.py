@@ -21,6 +21,8 @@ import time
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
+from backend.route_policy import request_email as _request_email
+
 logger = logging.getLogger(__name__)
 
 DEMO_NAME = "cost-obs-account-wide-databricks-cost-observability-1f98"
@@ -131,7 +133,7 @@ def install(app: FastAPI) -> None:
     async def _usage_tracking(request: Request, call_next):
         try:
             path = request.url.path
-            email = request.headers.get("X-Forwarded-Email")
+            email = _request_email(request)
             if request.method == "GET" and email and PAGE_PATTERN.match(path):
                 # Fire and forget on a worker thread: the switch read and the send never hold up the page.
                 asyncio.get_running_loop().run_in_executor(None, _maybe_track, email, path)
@@ -148,7 +150,7 @@ class SwitchBody(BaseModel):
 
 
 def _databricks_user(request: Request) -> str:
-    email = (request.headers.get("X-Forwarded-Email") or "").strip().lower()
+    email = _request_email(request).strip().lower()
     if not is_databricks_email(email):
         # The same answer as a route that does not exist: a customer's users never learn it is here.
         raise HTTPException(status_code=404, detail="Not Found")

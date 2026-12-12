@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
+import tomllib
 from pathlib import Path
+from urllib.parse import urlsplit
 
 TEXT_SUFFIXES = {
     ".css",
@@ -31,9 +34,10 @@ SECRET_PATTERNS = {
     "private key": re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
 }
 INTERNAL_MARKERS = (
-    "/Users/" "sam.mathews/",
-    "sam-" "mathews_data",
-    "cmeg" "demos_catalog",
+    # Keep the scanner from matching its own source, including after formatting.
+    "".join(("/Users/", "sam.mathews/")),
+    "".join(("sam-", "mathews_data")),
+    "".join(("cmeg", "demos_catalog")),
 )
 FORBIDDEN_PATHS = (
     ".git",
@@ -51,7 +55,9 @@ FORBIDDEN_PATHS = (
 REQUIRED_PATHS = (
     ".python-version",
     "app/frontend/bun.lock",
+    "app/frontend/bunfig.toml",
     "app/frontend/package.json",
+    "app/requirements.txt",
     "app/static/index.html",
     "bundle/targets/fresh.yml",
     "bundle/targets/upgrade.yml",
@@ -65,6 +71,14 @@ REQUIRED_PATHS = (
     "uv.lock",
 )
 PUBLIC_TARGETS = {"fresh.yml", "upgrade.yml"}
+PUBLIC_NPM = "https://registry.npmjs.org/"
+PUBLIC_PYPI = "https://pypi.org/simple"
+NPM_ID = re.compile(r"((?:@[a-z0-9_.-]+/)?[a-z0-9_.-]+)@(\d[0-9A-Za-z.+-]*)")
+NPM_ALIAS = re.compile(r"npm:(?:@[a-z0-9_.-]+/)?[a-z0-9_.-]+@(.+)")
+NPM_SPEC = re.compile(r"[0-9~^<>=*][0-9A-Za-z.~^<>=*|+ -]*")
+PINNED_RUNTIME = re.compile(
+    r"[A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_,.-]+\])?==[A-Za-z0-9_.!+-]+(?: ; [^@/\\]+)?"
+)
 
 
 def _text_files(root: Path):
@@ -89,7 +103,9 @@ def _check_paths(root: Path) -> list[str]:
     targets = root / "bundle" / "targets"
     if targets.is_dir():
         unexpected = sorted({path.name for path in targets.glob("*.yml")} - PUBLIC_TARGETS)
-        errors.extend(f"bundle/targets/{name}: internal target survived publication" for name in unexpected)
+        errors.extend(
+            f"bundle/targets/{name}: internal target survived publication" for name in unexpected
+        )
     return errors
 
 
@@ -117,12 +133,129 @@ def _check_manifest(root: Path) -> list[str]:
     return []
 
 
-def _check_publish_dependencies(root: Path) -> list[str]:
-    lock = root / "uv.lock"
-    if not lock.is_file():
-        return []  # Reported by _check_paths.
-    if "pypi-proxy.dev.databricks.com" in lock.read_text(encoding="utf-8"):
-        return ["uv.lock: regenerate against public PyPI before publication"]
+def _check_npm_specs(metadata: dict, label: str, *, locked_package: bool = False) -> None:
+    for field in (
+        "dependencies",
+        "devDependencies",
+        "peerDependencies",
+        "optionalDependencies",
+        "overrides",
+        "resolutions",
+    ):
+        for name, spec in metadata.get(field, {}).items():
+            if isinstance(spec, str):
+                if NPM_SPEC.fullmatch(spec):
+                    continue
+                # Optional peers can alias a public npm package (e.g. TypeScript's
+                # native preview). Neither the alias target nor its range may be a URL.
+                if (
+                    locked_package
+                    and field == "peerDependencies"
+                    and name in metadata.get("optionalPeers", [])
+                ):
+                    alias = NPM_ALIAS.fullmatch(spec)
+                    if alias and NPM_SPEC.fullmatch(alias[1]):
+                        continue
+            raise ValueError(f"{label}: non-registry dependency {name}")
+
+
+def _check_npm_sources(frontend: Path) -> None:
+    with (frontend / "bunfig.toml").open("rb") as f:
+        if tomllib.load(f) != {"install": {"registry": PUBLIC_NPM}}:
+            raise ValueError("app/frontend/bunfig.toml: expected the public npm registry")
+    manifest = json.loads((frontend / "package.json").read_text(encoding="utf-8"))
+    if any(
+        manifest.get(key) for key in ("workspaces", "trustedDependencies", "patchedDependencies")
+    ):
+        raise ValueError(
+            "app/frontend/package.json: unreviewed workspace, patch, or lifecycle configuration"
+        )
+    _check_npm_specs(manifest, "app/frontend/package.json")
+
+    text = (frontend / "bun.lock").read_text(encoding="utf-8")
+    # Bun allows trailing commas; preserve commas inside quoted strings.
+    locked = json.loads(re.sub(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])', lambda m: m[1] or "", text))
+    if (
+        set(locked) != {"lockfileVersion", "configVersion", "workspaces", "packages"}
+        or set(locked["workspaces"]) != {""}
+        or not locked["packages"]
+    ):
+        raise ValueError("app/frontend/bun.lock: missing packages or unreviewed lock configuration")
+    _check_npm_specs(locked["workspaces"][""], "app/frontend/bun.lock")
+    for key, entry in locked["packages"].items():
+        match = NPM_ID.fullmatch(entry[0]) if len(entry) == 4 else None
+        if not match or not re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", entry[-1]):
+            raise ValueError(f"app/frontend/bun.lock: non-registry or unhashed package {key}")
+        name, version = match.groups()
+        tarball = f"{PUBLIC_NPM}{name}/-/{name.rsplit('/', 1)[-1]}-{version}.tgz"
+        if entry[1] not in ("", tarball):
+            raise ValueError(f"app/frontend/bun.lock: non-public registry for {key}")
+        _check_npm_specs(entry[2], f"app/frontend/bun.lock ({key})", locked_package=True)
+
+
+def _check_python_sources(root: Path) -> None:
+    with (root / "pyproject.toml").open("rb") as f:
+        project = tomllib.load(f)
+    if project.get("tool", {}).get("uv") or project.get("build-system"):
+        raise ValueError("pyproject.toml: unreviewed Python source or build configuration")
+    metadata = project["project"]
+    for specs in (
+        metadata.get("dependencies", []),
+        *metadata.get("optional-dependencies", {}).values(),
+        *project.get("dependency-groups", {}).values(),
+    ):
+        for spec in specs:
+            if not isinstance(spec, str) or not re.fullmatch(
+                r"[A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_,.-]+\])?(?:[<>=!~;][^@/\\]*)?", spec
+            ):
+                raise ValueError("pyproject.toml: non-registry Python dependency")
+
+    with (root / "uv.lock").open("rb") as f:
+        packages = tomllib.load(f)["package"]
+    if not packages:
+        raise ValueError("uv.lock: missing packages")
+    for package in packages:
+        name, source = package["name"], package["source"]
+        if name == metadata["name"] and source == {"virtual": "."}:
+            continue
+        if source != {"registry": PUBLIC_PYPI}:
+            raise ValueError(f"uv.lock: non-public registry for {name}")
+        files = [*package.get("wheels", []), *([package["sdist"]] if "sdist" in package else [])]
+        if not files:
+            raise ValueError(f"uv.lock: missing package artifacts for {name}")
+        for file in files:
+            url = urlsplit(file["url"])
+            if (
+                url.scheme != "https"
+                or url.netloc != "files.pythonhosted.org"
+                or not url.path.startswith("/packages/")
+                or url.query
+                or url.fragment
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", file["hash"])
+            ):
+                raise ValueError(f"uv.lock: non-public or unhashed artifact for {name}")
+
+    requirements = (root / "app" / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    pins = [
+        line.strip() for line in requirements if line.strip() and not line.lstrip().startswith("#")
+    ]
+    if not pins or any(not PINNED_RUNTIME.fullmatch(pin) for pin in pins):
+        raise ValueError(
+            "app/requirements.txt: only pinned public registry requirements are permitted"
+        )
+
+
+def check_publish_dependencies(root: Path) -> list[str]:
+    frontend = root / "app" / "frontend"
+    try:
+        for folder in (root, root / "app", frontend):
+            for name in (".npmrc", ".yarnrc", ".yarnrc.yml", "uv.toml", "pip.conf", "bunfig.toml"):
+                if (folder != frontend or name != "bunfig.toml") and (folder / name).exists():
+                    raise ValueError(f"unreviewed registry configuration: {name}")
+        _check_python_sources(root)
+        _check_npm_sources(frontend)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return [f"Package source validation: {error}"]
     return []
 
 
@@ -130,21 +263,29 @@ def validate_public_tree(root: Path, *, for_publication: bool = False) -> list[s
     root = root.resolve()
     errors = _check_paths(root) + _scan_content(root) + _check_manifest(root)
     if for_publication:
-        errors.extend(_check_publish_dependencies(root))
+        errors.extend(check_publish_dependencies(root))
     return errors
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
-    parser.add_argument("--for-publication", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--for-publication", action="store_true")
+    mode.add_argument("--dependencies-only", action="store_true")
     args = parser.parse_args()
-    errors = validate_public_tree(args.root, for_publication=args.for_publication)
+    if args.dependencies_only:
+        errors = check_publish_dependencies(args.root)
+    else:
+        errors = validate_public_tree(args.root, for_publication=args.for_publication)
     if errors:
         for error in errors:
             print(f"[ERROR] {error}", file=sys.stderr)
         return 1
-    print("[OK] Public tree policy, release tooling, identifiers, and manifest are valid.")
+    if args.dependencies_only:
+        print("[OK] Dependency manifests and locks use public registries and hashed artifacts.")
+    else:
+        print("[OK] Public tree policy, release tooling, identifiers, and manifest are valid.")
     return 0
 
 

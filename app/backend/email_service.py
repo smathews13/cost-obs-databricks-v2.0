@@ -10,6 +10,20 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+
+def _safe_smtp_error(exc: Exception, config: dict | None = None) -> str:
+    """Describe an SMTP failure without server text that could echo credentials.
+
+    SMTP_HOST and the other SMTP_* values are operator-trusted configuration
+    (environment variables set at deploy time), not user input.
+    """
+    code = getattr(exc, "smtp_code", None)
+    text = type(exc).__name__ + (f" (SMTP {code})" if code else "")
+    password = (config or {}).get("password")
+    if password:
+        text = text.replace(str(password), "[redacted]")
+    return text
+
 def get_smtp_config() -> dict[str, Any]:
     """Get SMTP configuration from environment variables."""
     return {
@@ -80,16 +94,16 @@ def send_alert_email(
             "error": "SMTP authentication failed. Check SMTP_USERNAME and SMTP_PASSWORD."
         }
     except smtplib.SMTPException as e:
-        logger.error(f"SMTP error: {e}")
+        logger.error("SMTP error: %s", _safe_smtp_error(e, config))
         return {
             "success": False,
-            "error": f"Failed to send email: {str(e)}"
+            "error": f"Failed to send email: {_safe_smtp_error(e, config)}"
         }
     except Exception as e:
-        logger.error(f"Unexpected error sending email: {e}")
+        logger.error("Unexpected error sending email: %s", _safe_smtp_error(e, config))
         return {
             "success": False,
-            "error": f"Unexpected error: {str(e)}"
+            "error": f"Unexpected error: {_safe_smtp_error(e, config)}"
         }
 
 
@@ -219,7 +233,7 @@ def test_smtp_connection() -> dict[str, Any]:
     except Exception as e:
         return {
             "success": False,
-            "error": f"Connection failed: {str(e)}",
+            "error": f"Connection failed: {_safe_smtp_error(e, config)}",
             "config": {
                 "host": config["host"],
                 "port": config["port"],

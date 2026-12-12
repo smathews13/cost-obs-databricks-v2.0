@@ -77,13 +77,14 @@ def test_save_app_settings_writes_lakebase(tmp_path, monkeypatch):
     monkeypatch.setattr(settings_mod, "SETTINGS_DIR", str(tmp_path))
     with patch("backend.db.lb_get_config", return_value=None):
         with patch("backend.db.execute_query", side_effect=Exception("TABLE_OR_VIEW_NOT_FOUND")):
-            with patch("backend.db.lb_set_config") as set_cfg:
+            with patch("backend.db.lb_patch_config", return_value={"company_name": "Acme"}) as set_cfg:
                 with patch("backend.db.execute_write"):
                     with patch.object(settings_mod, "_ensure_app_settings_table"):
                         with patch.object(settings_mod, "_config_table", return_value="`c`.`s`.`app_settings`"):
                             settings_mod.save_app_settings({"company_name": "Acme"})
     assert set_cfg.call_args[0][0] == "app_settings"
     assert set_cfg.call_args[0][1]["company_name"] == "Acme"
+    assert set_cfg.call_args[0][2] == {"company_name": "Acme"}
 
 
 def test_persist_env_catalog_schema_saves_bundle_values_for_git_updates(monkeypatch):

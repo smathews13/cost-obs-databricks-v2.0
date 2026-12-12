@@ -150,7 +150,8 @@ export function AlertsSection({ localSettings, updateSetting, caps }: CommonProp
   const { data: webhookStatus } = useQuery<{ configured: boolean } | null>({
     queryKey: ["settings-webhook-status"], queryFn: () => fetch("/api/settings/webhook").then(r => r.json()).catch(() => null), staleTime: 300000,
   });
-  const masked = webhookStatus?.configured && !localSettings.slackWebhookUrl;
+  const pendingRef = Boolean(localSettings.slackSecretScope && localSettings.slackSecretKey);
+  const masked = webhookStatus?.configured && !pendingRef;
   return (
     <div>
       <SectionTitle title="Alerts & notifications" subtitle="Thresholds that drive spike detection and where alerts are delivered." />
@@ -166,14 +167,16 @@ export function AlertsSection({ localSettings, updateSetting, caps }: CommonProp
             options={[{ value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }]} />} />
       </Group>
       <Group label="Delivery">
-        <Row first label="Slack webhook" helper={masked ? "A webhook is configured on the server (masked). Enter a new URL to replace it." : "Post alerts to a Slack channel."}
+        <Row first label="Slack webhook secret" helper={masked ? "A Databricks secret reference is configured." : "Enter the Databricks secret scope and key that hold the Slack webhook URL."}
           control={
             <div className="flex items-center gap-2">
-              <TextInput mono value={localSettings.slackWebhookUrl} onChange={(v) => updateSetting("slackWebhookUrl", v)}
-                placeholder={masked ? "https://hooks.slack.com/…••••" : "https://hooks.slack.com/services/…"} width={260} />
-              <SecondaryButton disabled={!localSettings.slackWebhookUrl && !webhookStatus?.configured}
+              <TextInput mono value={localSettings.slackSecretScope} onChange={(v) => updateSetting("slackSecretScope", v)}
+                placeholder="Secret scope" width={130} />
+              <TextInput mono value={localSettings.slackSecretKey} onChange={(v) => updateSetting("slackSecretKey", v)}
+                placeholder="Secret key" width={130} />
+              <SecondaryButton disabled={!pendingRef && !webhookStatus?.configured}
                 onClick={async () => {
-                  if (localSettings.slackWebhookUrl) await fetch("/api/settings/webhook", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ slack_webhook_url: localSettings.slackWebhookUrl }) });
+                  if (pendingRef) await fetch("/api/settings/webhook", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ secret_ref: { scope: localSettings.slackSecretScope, key: localSettings.slackSecretKey } }) });
                   const r = await fetch("/api/settings/webhook/test", { method: "POST" }); const d = await r.json().catch(() => ({}));
                   toast(d.success ? "Test message sent to Slack" : `Test failed: ${d.error ?? "unknown"}`);
                 }}>Send test</SecondaryButton>

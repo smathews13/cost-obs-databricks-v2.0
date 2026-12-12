@@ -9,6 +9,8 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
+from backend.route_policy import request_email as _request_email
+
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
@@ -264,16 +266,6 @@ def app_creator_email() -> str:
     return _app_creator_cache
 
 
-async def role_when_permissions_unreadable(email: str) -> str:
-    """Only the app's creator is admin while the permissions store can't be read.
-
-    Treating an unreadable store as empty would make every viewer an admin, e.g.
-    on a fresh worker after a redeploy whose new service principal lacks the grant.
-    """
-    creator = await asyncio.to_thread(app_creator_email)
-    return "admin" if creator and email.strip().lower() == creator else "consumer"
-
-
 async def _get_user_role(email: str) -> str:
     """Return 'admin' or 'consumer' for the given email based on stored permissions."""
     perms = await _load_permissions()
@@ -282,29 +274,38 @@ async def _get_user_role(email: str) -> str:
         return "admin"
     if needle in {str(item).strip().lower() for item in perms.get("consumers", [])}:
         return "consumer"
-    if perms.get("unavailable"):
-        return await role_when_permissions_unreadable(email)
-    # No admins configured yet (fresh deploy) — default everyone to admin
-    # so the person who set up the app can immediately configure it.
-    if not perms.get("admins"):
-        return "admin"
+    # Missing, empty, or unreadable durable state is never authorization.
+    # The bundle setup job atomically records its installer as owner.
     return "consumer"
 
 
 async def require_admin(request: Request) -> str:
     """FastAPI dependency: 403 unless the caller is an app admin."""
-    email = request.headers.get("X-Forwarded-Email", os.getenv("USER", ""))
+    email = _request_email(request).strip()
+    if not email:
+        raise HTTPException(status_code=401, detail="Trusted app identity required")
     if await _get_user_role(email) != "admin":
         raise HTTPException(status_code=403, detail="Admin access required")
     return email
 
 
 
+@router.get("/scope")
+async def get_report_scope(request: Request):
+    """Scope of static reports and of Ask Genie for the signed-in user."""
+    from backend.report_scope import conversational_scope, static_scope
+
+    return {
+        "static_report": static_scope(),
+        "ask_genie": conversational_scope(_request_email(request)),
+    }
+
+
 @router.get("/me")
 async def get_current_user(request: Request):
     """Get current user information."""
     # In Databricks Apps, user info comes from headers
-    user_email = request.headers.get("X-Forwarded-Email", os.getenv("USER", "dev@local"))
+    user_email = _request_email(request)
     user_name = request.headers.get("X-Forwarded-User", user_email.split("@")[0] if "@" in user_email else user_email)
 
     role = await _get_user_role(user_email)

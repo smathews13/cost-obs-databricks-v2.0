@@ -33,7 +33,6 @@ import os
 import random
 from datetime import date, timedelta
 
-
 # ---------------------------------------------------------------------------
 # Realistic Azure workload profiles
 # ---------------------------------------------------------------------------
@@ -469,7 +468,7 @@ def main() -> None:
             print(f"[synthetic-azure]   {i}/{len(insert_statements)} batches complete")
 
     print(f"[synthetic-azure] Done. {len(rows):,} rows written to {args.catalog}.{args.schema}.azure_cost_gold")
-    print(f"[synthetic-azure] Refresh the app and switch to 'Actual Azure Costs' in the Cloud Costs tab.")
+    print("[synthetic-azure] Refresh the app and switch to 'Actual Azure Costs' in the Cloud Costs tab.")
 
 
 if __name__ == "__main__":

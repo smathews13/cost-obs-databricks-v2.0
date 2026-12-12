@@ -50,10 +50,8 @@ docs/PARALLEL_EXECUTION.md
 docs/PERFORMANCE_AUDIT.md
 docs/PERFORMANCE_OPTIMIZATION.md
 docs/PERFORMANCE_RESULTS.md
-docs/PRE_DEPLOYMENT_CHECKLIST.md
 docs/PRODUCT_GAPS.md
 docs/QUICK_START_OPTIMIZATION.md
-docs/V2.1_SPEC.md
 docs/dbsql_cost_architecture.md
 docs/dbsql_cost_comparison.md
 docs/dbsql_cost_recommendations.md
@@ -64,9 +62,7 @@ docs/product_gap_issues.json
 notebooks
 
 # Internal branding and unreleased product surfaces
-thumbnail.png
 thumbnails
-app/static/thumbnail.png
 app/frontend/public/brand/domain-icons
 app/static/brand/domain-icons
 app/frontend/src/components/ForecastingView.tsx

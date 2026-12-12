@@ -5,6 +5,7 @@ The app reads the copies, not live system tables.
 """
 
 from backend.materialized_views_remaining import remaining_tables
+from backend.queries.pricing import apply_temporal_list_price_joins
 
 _REM_CREATE, _REM_MERGE, _REM_REFRESH = remaining_tables()
 
@@ -488,6 +489,12 @@ ON tgt.usage_date = src.usage_date
 WHEN MATCHED THEN UPDATE SET *
 WHEN NOT MATCHED BY TARGET THEN INSERT *
 """
+
+# Render temporal joins before the exported CREATE/MERGE maps capture values.
+for _query_name, _query_value in tuple(globals().items()):
+    if isinstance(_query_value, str) and "system.billing.list_prices" in _query_value:
+        globals()[_query_name] = apply_temporal_list_price_joins(_query_value)
+
 
 EXTRA_TABLE_REFRESH = {
     "daily_sku_breakdown": {

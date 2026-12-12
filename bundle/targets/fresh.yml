@@ -23,7 +23,33 @@ targets:
       lakebase_endpoint_name: projects/cost-obs-db/branches/production/endpoints/primary
       lakebase_read_mode: on
       genie_space_id: ""
+      enable_genie: false
+      enable_usage_policy: false
     resources:
+      apps:
+        cost_obs_app:
+          config:
+            env:
+              - name: COST_OBS_CATALOG
+                value: ${var.catalog}
+              - name: COST_OBS_SCHEMA
+                value: ${var.schema}
+              - name: ENDPOINT_NAME
+                value: ${var.lakebase_endpoint_name}
+              - name: DATABRICKS_WAREHOUSE_ID
+                value_from: sql-warehouse
+              - name: COST_OBS_LAKEBASE_READ
+                value: ${var.lakebase_read_mode}
+              - name: COST_OBS_SETUP_JOB_ID
+                value: ${resources.jobs.cost_obs_setup.id}
+              - name: COST_OBS_DEPLOYMENT_PATH
+                value: bundle
+              - name: COST_OBS_BUNDLE_TARGET
+                value: ${bundle.target}
+              - name: DBDEMOS_TRACKER_DISABLED
+                value: ${var.dbdemos_tracker_disabled}
+              - name: AI_GATEWAY_USAGE_TABLE
+                value: ${var.ai_gateway_usage_table}
       postgres_projects:
         cost_obs_db:
           project_id: ${var.lakebase_project_name}

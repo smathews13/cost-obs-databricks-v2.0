@@ -1,8 +1,10 @@
 """Create a Genie Space configured with system tables for cost observability."""
-import os
 import json
+import os
+
 import requests
 from databricks.sdk import WorkspaceClient
+
 
 def create_cost_genie_space():
     """Create a Genie Space with system billing tables."""
@@ -91,7 +93,7 @@ Key columns:
 
         space_id = space_data.get("space_id")
 
-        print(f"\n✅ Genie Space created successfully!")
+        print("\n✅ Genie Space created successfully!")
         print(f"Space ID: {space_id}")
         print(f"Title: {payload['display_name']}")
         print(f"Warehouse: {warehouse_id}")
@@ -119,15 +121,15 @@ Key columns:
 
             print(f"\n✅ Updated {env_file} with GENIE_SPACE_ID")
 
-        print(f"\n📝 Next steps:")
+        print("\n📝 Next steps:")
         print(f"1. Visit the Genie Space: {host}/genie/{space_id}")
-        print(f"2. Add these system tables:")
-        print(f"   - system.billing.usage")
-        print(f"   - system.billing.list_prices")
-        print(f"   - system.compute.clusters")
-        print(f"   - system.lakeflow.pipelines")
-        print(f"3. Add sample questions")
-        print(f"4. Restart the watch server")
+        print("2. Add these system tables:")
+        print("   - system.billing.usage")
+        print("   - system.billing.list_prices")
+        print("   - system.compute.clusters")
+        print("   - system.lakeflow.pipelines")
+        print("3. Add sample questions")
+        print("4. Restart the watch server")
 
         return space_id
 

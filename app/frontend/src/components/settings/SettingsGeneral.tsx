@@ -327,10 +327,10 @@ export function SettingsGeneral({ localSettings, updateSetting, saveStatus, setS
         <div className="rounded-lg border border-gray-200 px-4 py-3">
           <div className="mb-2 flex items-center justify-between">
             <div>
-              <div className="text-sm font-medium text-gray-900">Slack Webhook URL</div>
-              <div className="text-xs text-gray-500">Receive alert notifications in Slack</div>
+              <div className="text-sm font-medium text-gray-900">Slack Webhook Secret</div>
+              <div className="text-xs text-gray-500">Databricks secret scope/key containing the webhook URL</div>
             </div>
-            {webhookStatus?.configured && !localSettings.slackWebhookUrl && (
+            {webhookStatus?.configured && !localSettings.slackSecretScope && !localSettings.slackSecretKey && (
               <span className="inline-flex items-center gap-1 rounded-full bg-green-50 border border-green-200 px-2 py-0.5 text-[11px] font-medium text-green-700">
                 <span className="h-1.5 w-1.5 rounded-full bg-green-500" />Configured on server
               </span>
@@ -338,19 +338,26 @@ export function SettingsGeneral({ localSettings, updateSetting, saveStatus, setS
           </div>
           <div className="flex gap-2">
             <input
-              type="url"
-              value={localSettings.slackWebhookUrl}
-              onChange={(e) => updateSetting("slackWebhookUrl", e.target.value)}
-              placeholder={webhookStatus?.configured && !localSettings.slackWebhookUrl ? "Leave blank to keep existing webhook" : "https://hooks.slack.com/services/..."}
+              type="text"
+              value={localSettings.slackSecretScope}
+              onChange={(e) => updateSetting("slackSecretScope", e.target.value)}
+              placeholder="Secret scope"
+              className="flex-1 rounded-md border border-gray-300 px-3 py-1.5 text-sm focus:border-orange-500 focus:outline-none focus:ring-1 focus:ring-orange-500"
+            />
+            <input
+              type="text"
+              value={localSettings.slackSecretKey}
+              onChange={(e) => updateSetting("slackSecretKey", e.target.value)}
+              placeholder="Secret key"
               className="flex-1 rounded-md border border-gray-300 px-3 py-1.5 text-sm focus:border-orange-500 focus:outline-none focus:ring-1 focus:ring-orange-500"
             />
             <button
               onClick={async () => {
-                if (localSettings.slackWebhookUrl) {
+                if (localSettings.slackSecretScope && localSettings.slackSecretKey) {
                   await fetch("/api/settings/webhook", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ slack_webhook_url: localSettings.slackWebhookUrl }),
+                    body: JSON.stringify({ secret_ref: { scope: localSettings.slackSecretScope, key: localSettings.slackSecretKey } }),
                   });
                 }
                 const res = await fetch("/api/settings/webhook/test", { method: "POST" });
@@ -358,7 +365,7 @@ export function SettingsGeneral({ localSettings, updateSetting, saveStatus, setS
                 setSaveStatus(data.success ? "Test message sent to Slack!" : `Webhook test failed: ${data.error}`);
                 setTimeout(() => setSaveStatus(null), 4000);
               }}
-              disabled={!localSettings.slackWebhookUrl && !webhookStatus?.configured}
+              disabled={!(localSettings.slackSecretScope && localSettings.slackSecretKey) && !webhookStatus?.configured}
               className="rounded-md border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Test

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 
+from backend.queries.pricing import apply_temporal_list_price_joins
+
 
 def _merge(table: str, pk: list[str], src_sql: str) -> str:
     parts = []
@@ -420,6 +422,12 @@ WHEN MATCHED THEN UPDATE SET *
 WHEN NOT MATCHED BY TARGET THEN INSERT *
 """
 
+# Render temporal joins before the exported CREATE/MERGE maps capture values.
+for _query_name, _query_value in tuple(globals().items()):
+    if isinstance(_query_value, str) and "system.billing.list_prices" in _query_value:
+        globals()[_query_name] = apply_temporal_list_price_joins(_query_value)
+
+
 VIEWER_CREATE = {
     "daily_warehouse_idle": CREATE_DAILY_WAREHOUSE_IDLE,
     "daily_kpi_facts": CREATE_DAILY_KPI_FACTS,
@@ -527,12 +535,15 @@ def viewer_tables() -> tuple[dict, dict, dict]:
 
 VIEWER_GOLD_SQL = {
     "workspace_list": """
-SELECT CAST(workspace_id AS STRING) AS workspace_id, MAX(workspace_name) AS workspace_name
-FROM `{catalog}`.`{schema}`.`daily_workspace_breakdown`
-WHERE usage_date BETWEEN :start_date AND :end_date
-  AND workspace_id IS NOT NULL {ws_filter}
-GROUP BY workspace_id
-ORDER BY COALESCE(MAX(workspace_name), CAST(workspace_id AS STRING))
+SELECT workspace_id, workspace_name
+FROM (
+  SELECT CAST(workspace_id AS STRING) AS workspace_id, MAX(workspace_name) AS workspace_name
+  FROM `{catalog}`.`{schema}`.`daily_workspace_breakdown`
+  WHERE usage_date BETWEEN :start_date AND :end_date
+    AND workspace_id IS NOT NULL {ws_filter}
+  GROUP BY workspace_id
+) workspaces
+ORDER BY COALESCE(workspace_name, workspace_id), workspace_id
 """,
     "workspace_count_latest": """
 SELECT daily_ws AS workspace_count FROM (

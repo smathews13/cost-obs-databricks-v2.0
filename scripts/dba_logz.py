@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Databricks App logs client using /logz/batch endpoint."""
 
-import json
 import os
 import sys
 import time
 from datetime import datetime
-from typing import Optional, List, Dict, Any
+from typing import Any, Dict, List, Optional
 
 from dotenv import load_dotenv
 
@@ -46,13 +45,13 @@ class LogzClient:
     try:
       # Use the DatabricksAppClient to make the request
       logs = self.client.get('/logz/batch')
-      
+
       # Filter logs if search query provided
       if search_query and isinstance(logs, list):
         logs = [log for log in logs if search_query.lower() in log.get('message', '').lower()]
-      
+
       return logs if isinstance(logs, list) else []
-      
+
     except Exception as e:
       print(f'❌ Error fetching logs: {e}')
       return []
@@ -69,23 +68,23 @@ class LogzClient:
     """
     if not logs:
       return last_timestamp or 0
-    
+
     # Sort logs by timestamp
     logs = sorted(logs, key=lambda x: x.get('timestamp', 0))
-    
+
     max_timestamp = last_timestamp or 0
     displayed_count = 0
-    
+
     for log in logs:
       timestamp = log.get('timestamp', 0)
-      
+
       # Skip logs we've already shown
       if last_timestamp and timestamp <= last_timestamp:
         continue
-      
+
       source = log.get('source', 'UNKNOWN')
       message = log.get('message', '')
-      
+
       # Format timestamp
       if timestamp:
         dt = datetime.fromtimestamp(timestamp)
@@ -93,7 +92,7 @@ class LogzClient:
         max_timestamp = max(max_timestamp, timestamp)
       else:
         timestamp_str = '        '
-      
+
       # Color code by source
       if source == 'SYSTEM':
         source_str = 'SYSTEM'
@@ -101,10 +100,10 @@ class LogzClient:
         source_str = 'APP   '
       else:
         source_str = source[:6].ljust(6)
-      
+
       print(f'[{timestamp_str}] {source_str}: {message}')
       displayed_count += 1
-    
+
     return max_timestamp
 
   def stream_logs(self, search_query: str = '', duration: int = 0, interval: int = 5):
@@ -123,45 +122,45 @@ class LogzClient:
     else:
       print(f'Streaming continuously (fetching every {interval}s, Ctrl+C to stop)...')
     print('-' * 50)
-    
+
     start_time = time.time()
     last_timestamp = None
     total_displayed = 0
-    
+
     try:
       while True:
         # Check if we should stop (duration limit)
         if duration > 0 and time.time() - start_time > duration:
           break
-        
+
         # Fetch logs
         logs = self.fetch_logs(search_query)
-        
+
         if logs:
           # Display only new logs
           new_timestamp = self.display_logs(logs, last_timestamp)
-          
+
           # Count how many new logs were displayed
           if last_timestamp:
             new_logs = [l for l in logs if l.get('timestamp', 0) > last_timestamp]
             total_displayed += len(new_logs)
           else:
             total_displayed = len(logs)
-          
+
           last_timestamp = new_timestamp
-        
+
         # If not watching, just show once and exit
         if duration == 0 and not search_query:
           # Default behavior: show latest logs once
           break
-        
+
         # Wait before next fetch if we're in watch mode
         if duration != 0 or search_query:
           time.sleep(interval)
-    
+
     except KeyboardInterrupt:
-      print(f'\n⏹️  Stopped by user')
-    
+      print('\n⏹️  Stopped by user')
+
     if duration > 0:
       print(f'\n⏰ Completed after {duration} seconds')
     print(f'📊 Displayed {total_displayed} log messages')
@@ -200,7 +199,7 @@ Examples:
   )
   parser.add_argument('--app_url', help='Base URL of the Databricks app (optional, auto-detected from DATABRICKS_APP_NAME if not provided)')
   parser.add_argument('--search', default='', help='Search query to filter logs')
-  parser.add_argument('--duration', type=int, default=0, 
+  parser.add_argument('--duration', type=int, default=0,
                       help='How long to stream logs in seconds (0=once, -1=forever)')
   parser.add_argument('--interval', type=int, default=5,
                       help='Interval between fetches when streaming (seconds)')
@@ -208,10 +207,10 @@ Examples:
   args = parser.parse_args()
 
   client = LogzClient(args.app_url)
-  
+
   # Adjust duration for continuous streaming
   duration = 0 if args.duration == -1 else args.duration
-  
+
   client.stream_logs(args.search, duration, args.interval)
 
 

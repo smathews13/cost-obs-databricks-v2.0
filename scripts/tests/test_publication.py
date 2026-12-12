@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -16,7 +17,7 @@ def test_repository_public_derivation_is_valid(tmp_path: Path):
         ["bash", str(ROOT / "mirror" / "derive-public-tree.sh"), str(ROOT), str(stage)],
         check=True,
     )
-    assert validate_public_tree(stage) == []
+    assert validate_public_tree(stage, for_publication=True) == []
 
 
 def test_public_derivation_points_locks_at_public_registries(tmp_path: Path):
@@ -75,13 +76,68 @@ def test_mirror_sync_uses_only_committed_origin_main():
     assert "/Users/" not in sync
 
 
-def test_publication_requires_a_customer_accessible_dependency_lock(tmp_path: Path):
-    lock = tmp_path / "uv.lock"
-    lock.write_text('source = { registry = "https://pypi-proxy.dev.databricks.com/simple/" }\n')
-    expected = "uv.lock: regenerate against public PyPI before publication"
+@pytest.mark.parametrize(
+    ("path", "original", "replacement", "expected"),
+    [
+        (
+            "uv.lock",
+            "https://pypi.org/simple",
+            "https://example.invalid/simple",
+            "non-public registry",
+        ),
+        (
+            "uv.lock",
+            "https://files.pythonhosted.org/packages/",
+            "https://example.invalid/packages/",
+            "non-public or unhashed artifact",
+        ),
+        (
+            "app/frontend/bun.lock",
+            '"jspdf@{jspdf}", ""',
+            '"jspdf@{jspdf}", "https://example.invalid/jspdf/-/jspdf-{jspdf}.tgz"',
+            "non-public registry",
+        ),
+        (
+            "app/frontend/bun.lock",
+            '"fflate": "^0.8.1"',
+            '"fflate": "https://example.invalid/fflate.tgz"',
+            "non-registry dependency",
+        ),
+        (
+            "app/frontend/bun.lock",
+            '"@typescript/native": "npm:typescript@',
+            '"@typescript/native": "npm:https://example.invalid/typescript@',
+            "non-registry dependency",
+        ),
+        (
+            "app/frontend/bunfig.toml",
+            "https://registry.npmjs.org/",
+            "https://example.invalid/",
+            "expected the public npm registry",
+        ),
+        (
+            "app/requirements.txt",
+            "fastapi==",
+            "--index-url https://example.invalid/ #",
+            "only pinned",
+        ),
+    ],
+)
+def test_publication_rejects_nonportable_dependency_sources(
+    tmp_path: Path, path: str, original: str, replacement: str, expected: str
+):
+    stage = tmp_path / "stage"
+    subprocess.run(
+        ["bash", str(ROOT / "mirror" / "derive-public-tree.sh"), str(ROOT), str(stage)],
+        check=True,
+    )
+    target = stage / path
+    version = json.loads((stage / "app/frontend/package.json").read_text())["dependencies"]["jspdf"]
+    original = original.replace("{jspdf}", version)
+    replacement = replacement.replace("{jspdf}", version)
+    content = target.read_text()
+    assert original in content
+    target.write_text(content.replace(original, replacement, 1))
 
-    assert expected not in validate_public_tree(tmp_path)
-    assert expected in validate_public_tree(tmp_path, for_publication=True)
-
-    lock.write_text('source = { registry = "https://pypi.org/simple/" }\n')
-    assert expected not in validate_public_tree(tmp_path, for_publication=True)
+    assert not any(expected in error for error in validate_public_tree(stage))
+    assert any(expected in error for error in validate_public_tree(stage, for_publication=True))

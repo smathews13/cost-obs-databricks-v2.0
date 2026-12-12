@@ -110,7 +110,10 @@ def test_share_sql_keeps_ai_gateway_optional_and_excludes_invoice_actuals():
 
 def test_settings_download_serves_the_generated_notebook_to_admins():
     request = SimpleNamespace(headers={"X-Forwarded-Email": "admin@example.com"})
-    with patch.object(settings, "_require_admin", return_value="admin@example.com"):
+    with (
+        patch.object(settings, "_require_admin", return_value="admin@example.com"),
+        patch.object(settings, "get_app_settings", return_value={"enable_mv_share_runbook": True}),
+    ):
         response = asyncio.run(settings.download_materialized_view_runbook(request))
 
     assert Path(response.path) == RUNBOOK

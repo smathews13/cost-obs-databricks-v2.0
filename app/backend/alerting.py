@@ -116,9 +116,7 @@ def _format_slack(breaches: list[dict]) -> str:
 def run_alert_check(send: bool = True) -> dict:
     """Evaluate alerts and, when a Slack webhook is configured and `send`, post a digest.
     Returns the evaluation plus a `sent` flag. Never raises."""
-    import httpx
-
-    from backend.routers.settings import _load_webhook_settings
+    from backend.routers.settings import _post_slack, _resolved_slack_webhook_url
 
     result = evaluate_alerts()
     breaches = result.get("breaches", [])
@@ -126,17 +124,20 @@ def run_alert_check(send: bool = True) -> dict:
     if not send or not breaches:
         return result
 
-    url = (_load_webhook_settings() or {}).get("slack_webhook_url", "")
+    try:
+        url = _resolved_slack_webhook_url()
+    except Exception as exc:
+        result["delivery"] = f"governed webhook unavailable: {type(exc).__name__}"
+        return result
     if not url:
         result["delivery"] = "no webhook configured"
         return result
     try:
-        with httpx.Client() as client:
-            resp = client.post(url, json={"text": _format_slack(breaches)}, timeout=10)
-        result["sent"] = resp.status_code == 200
-        if resp.status_code != 200:
-            result["delivery"] = f"Slack returned {resp.status_code}"
-    except Exception as e:
-        result["delivery"] = str(e)[:200]
-        logger.warning("Alert delivery failed: %s", e)
+        status = _post_slack(url, {"text": _format_slack(breaches)})
+        result["sent"] = status == 200
+        if status != 200:
+            result["delivery"] = f"Slack returned {status}"
+    except Exception as exc:
+        result["delivery"] = "Slack webhook request failed"
+        logger.warning("Alert delivery failed (%s)", type(exc).__name__)
     return result

@@ -26,6 +26,15 @@ from backend.email_service import send_alert_email
 from backend.routers.user import require_admin
 
 logger = logging.getLogger(__name__)
+
+
+def _scim_user_filter(email: str) -> str:
+    """SCIM filter for one user; rejects values that could change the filter."""
+    value = (email or "").strip()
+    if not value or len(value) > 320 or any(ch in value for ch in '"\\()') or any(ord(ch) < 32 for ch in value):
+        raise ValueError("invalid user identifier for SCIM filter")
+    return f'userName eq "{value}"'
+
 router = APIRouter()
 
 SETTINGS_DIR = os.path.join(os.path.dirname(__file__), "..", "..", ".settings")
@@ -860,7 +869,7 @@ async def get_user_detail(request: Request, email: str) -> dict[str, Any]:
         host = w.config.host.rstrip("/")
         auth_header = f"Bearer {user_token}" if user_token else w.config.authenticate().get("Authorization", "")
         # Find the user's SCIM ID and fetch entitlements/roles
-        filter_param = f'userName eq "{email}"'
+        filter_param = _scim_user_filter(email)
         resp = httpx.get(
             f"{host}/api/2.0/preview/scim/v2/Users",
             headers={"Authorization": auth_header, "Accept": "application/json"},

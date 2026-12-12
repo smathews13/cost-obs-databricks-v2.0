@@ -215,7 +215,7 @@ function AppHostingComparison({
               <thead className="bg-gray-50">
                 <tr>
                   <th className="px-4 py-2 text-left font-medium text-gray-600">Infrastructure Component</th>
-                  <th className="px-4 py-2 text-right font-medium text-gray-600">Est. Cost/yr</th>
+                  <th className="px-4 py-2 text-right font-medium text-gray-600" title="Illustrative industry ranges for running the same app yourself; not from your billing data">Illustrative DIY cost/yr</th>
                   <th className="px-4 py-2 text-left font-medium text-gray-600">Notes</th>
                 </tr>
               </thead>

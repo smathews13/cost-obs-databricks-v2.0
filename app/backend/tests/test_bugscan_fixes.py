@@ -1,5 +1,7 @@
 import asyncio
+import sqlite3
 import time
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -182,3 +184,86 @@ def test_ai_gateway_uses_configured_table_when_lakebase_gold_is_empty(monkeypatc
 
     assert result["configured"] is True
     assert result["summary"]["total_requests"] == 7
+
+
+@pytest.mark.parametrize(
+    ("error_code", "reason"),
+    [
+        ("DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION", "usage_schema_mismatch"),
+        ("INSUFFICIENT_PERMISSIONS", "usage_permission_denied"),
+        ("TABLE_OR_VIEW_NOT_FOUND", "usage_source_not_found"),
+        ("UNEXPECTED", "usage_query_failed"),
+    ],
+)
+def test_ai_gateway_status_explains_failure_without_raw_sql(monkeypatch, error_code, reason):
+    def broken_query(*_args, **_kwargs):
+        raise RuntimeError(f"[{error_code}] SELECT private_internal_column")
+
+    monkeypatch.setenv("AI_GATEWAY_USAGE_TABLE", "system.ai_gateway.usage")
+    monkeypatch.setattr(ai_gateway, "_render_usage_sql", lambda *_args: "SELECT 1")
+    monkeypatch.setattr(ai_gateway, "execute_query", broken_query)
+    result = asyncio.run(ai_gateway.get_ai_gateway_status())
+
+    assert result["configured"] is True
+    assert result["accessible"] is False
+    assert result["error"] == reason
+    assert "private_internal_column" not in str(result)
+
+
+def test_ai_gateway_failed_query_is_not_cached_as_zero(monkeypatch):
+    from backend import lakebase_read
+
+    writes = []
+    fail = True
+
+    def query(*_args, **_kwargs):
+        if fail:
+            raise RuntimeError("[DATATYPE_MISMATCH] changed upstream schema")
+        return []
+
+    monkeypatch.setenv("AI_GATEWAY_USAGE_TABLE", "system.ai_gateway.usage")
+    monkeypatch.setattr(ai_gateway, "delta_cache_get", lambda *_args: None)
+    monkeypatch.setattr(ai_gateway, "delta_cache_put", lambda *args, **_kwargs: writes.append(args))
+    monkeypatch.setattr(ai_gateway, "_render_usage_sql", lambda *_args: "SELECT 1")
+    monkeypatch.setattr(lakebase_read, "gold_read", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(ai_gateway, "execute_query", query)
+    monkeypatch.setattr(
+        "backend.unity_gateway.list_unity_gateway_inventory",
+        lambda: {"available": True, "model_services": [], "mcp_services": []},
+    )
+    params = dict(start_date="2026-11-01", end_date="2026-12-01", workspace_ids=None, workspace_id=None)
+    broken = ai_gateway.get_ai_gateway_dashboard_bundle(**params)
+
+    assert broken["available"] is False
+    assert broken["reason"] == "usage_schema_mismatch"
+    assert "summary" not in broken
+    assert broken["inventory"]["available"] is True
+    assert not writes
+
+    fail = False
+    recovered = ai_gateway.get_ai_gateway_dashboard_bundle(**params)
+    assert recovered["summary"]["total_requests"] == 0
+    assert len(writes) == 1
+
+
+@pytest.mark.parametrize("query_name", ["summary", "by_source"])
+def test_warehouse_sql_average_uses_the_same_query_count_as_gold(query_name):
+    template = dbsql_base._build_queries("raw_queries")[query_name]
+    query = template.format(catalog="unused", schema="unused").replace(
+        "`unused`.`unused`.`raw_queries`", "raw_queries"
+    )
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute(
+            "CREATE TABLE raw_queries (start_time TEXT, query_source_type TEXT, "
+            "query_attributed_dollars_estimation REAL, query_attributed_dbus_estimation REAL, "
+            "duration_seconds REAL, executed_by TEXT, warehouse_id TEXT)"
+        )
+        conn.executemany(
+            "INSERT INTO raw_queries VALUES ('2026-12-01', 'SQL', ?, 1, 1, 'user', 'warehouse')",
+            [(6.0,), (None,)],
+        )
+        row = conn.execute(query, {"start_date": "2026-12-01", "end_date": "2026-12-01"}).fetchone()
+
+    assert row["total_spend"] == 6
+    assert row["avg_cost_per_query"] == 3
