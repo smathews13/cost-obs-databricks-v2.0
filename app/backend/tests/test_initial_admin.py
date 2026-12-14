@@ -84,6 +84,7 @@ def test_rerun_on_older_install_applies_schema_before_owner_check(monkeypatch, t
     monkeypatch.setattr(setup, "_grant_app_sp_uc_privileges", lambda: None)
     monkeypatch.setattr(setup, "_get_app_sp_identities", lambda: ("sp-uuid", "sp-uuid"))
     monkeypatch.setattr(setup, "_grant_pg_schema_to_role", lambda *a: order.append("grant_schema"))
+    monkeypatch.setattr(setup, "_grant_pg_objects_to_roles", lambda *a: order.append("grant_objects"))
     monkeypatch.setattr(setup, "_grant_setup_state_to_role", lambda *a: order.append("grant_setup_state"))
     monkeypatch.setattr(setup, "_ensure_setup_state", lambda conn: order.append("setup_state"))
     monkeypatch.setattr(setup, "_run_migration_file", lambda conn, path: order.append("migrate"))
@@ -98,4 +99,14 @@ def test_rerun_on_older_install_applies_schema_before_owner_check(monkeypatch, t
     monkeypatch.setattr(setup, "pg_conn", fake_conn)
     setup.bootstrap_lakebase()
     assert "grant_setup_state" in order
-    assert order.index("migrate") < order.index("owner")
+    assert order.index("migrate") < order.index("grant_objects") < order.index("owner")
+
+
+@pytest.mark.parametrize("env_var", ["COST_OBS_SCHEMA", "COST_OBS_PG_GOLD_SCHEMA"])
+def test_bootstrap_refuses_to_make_public_an_app_schema(monkeypatch, env_var):
+    monkeypatch.setenv("COST_OBS_CATALOG", "acme")
+    monkeypatch.setenv("COST_OBS_SCHEMA", "cost_obs")
+    monkeypatch.setenv(env_var, "public")
+    monkeypatch.setattr(setup, "_ensure_endpoint_scale_to_zero", lambda: pytest.fail("mutated endpoint"))
+    with pytest.raises(ValueError, match="Only setup_state belongs in public"):
+        setup.bootstrap_lakebase()

@@ -6,11 +6,9 @@ from backend.routers import settings, user
 
 
 @pytest.fixture(autouse=True)
-def _fresh(monkeypatch, tmp_path):
-    monkeypatch.setattr(user, "_perm_cache", None)
-    monkeypatch.setattr(user, "_perm_cache_at", 0.0)
-    monkeypatch.setattr(user, "USER_PERMISSIONS_FILE", str(tmp_path / "none.json"))
-    monkeypatch.setattr(settings, "USER_PERMISSIONS_FILE", str(tmp_path / "none.json"))
+def _fresh(monkeypatch):
+    monkeypatch.delenv("ENDPOINT_NAME", raising=False)
+    monkeypatch.delenv("PGHOST", raising=False)
     monkeypatch.setattr("backend.db.lakebase_available", lambda: False)
     monkeypatch.setattr("backend.db.get_catalog_schema", lambda: ("cat", "sch"))
     monkeypatch.setattr(settings, "_ensure_permissions_table", lambda: None)
@@ -30,13 +28,40 @@ def _role(email):
 
 def test_unreadable_permissions_grant_no_admin_role(monkeypatch):
     _delta_raises(monkeypatch, "PERMISSION_DENIED: no SELECT on app_user_permissions")
-    assert _role("viewer@example.com") == "consumer"
-    assert _role("Creator@example.com") == "consumer"
+    assert _role("viewer@example.com") == "restricted"
+    assert _role("Creator@example.com") == "restricted"
 
 
 def test_a_permissions_table_that_does_not_exist_yet_fails_closed(monkeypatch):
     _delta_raises(monkeypatch, "[TABLE_OR_VIEW_NOT_FOUND] app_user_permissions")
-    assert _role("anyone@example.com") == "consumer"
+    assert _role("anyone@example.com") == "restricted"
+
+
+def test_authoritative_lakebase_roles_do_not_fall_back_after_revocation(monkeypatch):
+    monkeypatch.setenv("ENDPOINT_NAME", "test-endpoint")
+    rows = [{"email": "reader@example.com", "role": "consumer"}]
+    monkeypatch.setattr("backend.db.lakebase_query", lambda *_a: rows)
+    monkeypatch.setattr(
+        "backend.db.execute_query", lambda *_a, **_kw: pytest.fail("stale UC authority must not be used")
+    )
+    assert _role("Reader@Example.com") == "consumer"
+    rows.clear()
+    assert _role("reader@example.com") == "restricted"
+    assert settings._load_user_permissions()["consumers"] == []
+
+
+def test_lakebase_outage_does_not_restore_revoked_roles(monkeypatch):
+    monkeypatch.setenv("PGHOST", "fixture")
+
+    def unavailable(*_a):
+        raise RuntimeError("Lakebase unavailable")
+
+    monkeypatch.setattr("backend.db.lakebase_query", unavailable)
+    monkeypatch.setattr(
+        "backend.db.execute_query", lambda *_a, **_kw: pytest.fail("must not fall back")
+    )
+    assert _role("reader@example.com") == "restricted"
+    assert settings._load_user_permissions()["unavailable"] is True
 
 
 def test_settings_admin_check_follows_the_same_rule(monkeypatch):

@@ -82,7 +82,8 @@ def test_middleware_returns_409_with_message_on_unsupported_install():
     with patch.object(dp, "_read_setup_markers", return_value={}):
         dp.resolve(force=True)
     client = TestClient(app)
-    blocked = client.get("/api/billing/summary", headers={"X-Forwarded-Email": "viewer@example.com"})
+    with patch("backend.routers.user._get_user_role", AsyncMock(return_value="consumer")):
+        blocked = client.get("/api/billing/summary", headers={"X-Forwarded-Email": "viewer@example.com"})
     assert blocked.status_code == 409
     assert blocked.json()["error"] == "unsupported_deployment_path"
     status = client.get("/api/deployment-path")

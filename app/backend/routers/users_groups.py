@@ -23,6 +23,7 @@ from backend.db import (
     selected_source_labels,
 )
 from backend.email_service import send_alert_email
+from backend.route_policy import request_email, trusted_request_token
 from backend.routers.user import require_admin
 
 logger = logging.getLogger(__name__)
@@ -690,8 +691,8 @@ async def get_user_growth() -> dict[str, Any]:
 @router.get("/debug-groups")
 async def debug_groups(request: Request) -> dict[str, Any]:
     """Debug endpoint: tests SCIM connectivity and returns raw group data."""
-    user_token = request.headers.get("X-Forwarded-Access-Token")
-    forwarded_email = request.headers.get("X-Forwarded-Email")
+    user_token = trusted_request_token(request)
+    forwarded_email = request_email(request)
     forwarded_user = request.headers.get("X-Forwarded-User")
     try:
         w = get_workspace_client()
@@ -757,8 +758,6 @@ async def get_groups_bundle(
         start_date = (date.today() - timedelta(days=30)).isoformat()
 
     params = {"start_date": start_date, "end_date": end_date}
-    user_token = request.headers.get("X-Forwarded-Access-Token")
-
     # Fetch group membership and billing data in parallel without blocking the event loop
     import asyncio as _asyncio
     _loop = _asyncio.get_running_loop()
@@ -766,7 +765,7 @@ async def get_groups_bundle(
     billing_fut = _loop.run_in_executor(
         None, gold_read, "users_workspace_detail", PG_USERS_BY_WORKSPACE_DETAIL, params, "", USERS_BY_WORKSPACE_DETAIL
     )
-    groups_fut = _loop.run_in_executor(None, _fetch_workspace_groups, user_token)
+    groups_fut = _loop.run_in_executor(None, _fetch_workspace_groups)
     _done, _ = await _asyncio.wait([billing_fut, groups_fut], timeout=30.0)
     try:
         billing_rows = billing_fut.result() if billing_fut in _done else []
@@ -855,9 +854,8 @@ async def get_groups_bundle(
 @router.get("/user-detail/{email:path}")
 async def get_user_detail(request: Request, email: str) -> dict[str, Any]:
     """Return group memberships and permission grants for a specific user."""
-    user_token = request.headers.get("X-Forwarded-Access-Token")
     try:
-        user_groups = _fetch_workspace_groups(user_token)
+        user_groups = _fetch_workspace_groups()
         groups = user_groups.get(email, [])
     except Exception as e:
         logger.warning(f"Failed to fetch groups for user {email}: {e}")
@@ -867,7 +865,7 @@ async def get_user_detail(request: Request, email: str) -> dict[str, Any]:
     try:
         w = get_workspace_client()
         host = w.config.host.rstrip("/")
-        auth_header = f"Bearer {user_token}" if user_token else w.config.authenticate().get("Authorization", "")
+        auth_header = w.config.authenticate().get("Authorization", "")
         # Find the user's SCIM ID and fetch entitlements/roles
         filter_param = _scim_user_filter(email)
         resp = httpx.get(

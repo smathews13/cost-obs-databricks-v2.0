@@ -57,7 +57,11 @@ const CLOUD_LABELS: Record<string, string> = {
   gcp: "Google Cloud Platform",
 };
 
-function PermissionErrorBlock({ error, onGranted }: { error: string; onGranted: () => void }) {
+function PermissionErrorBlock({ error, scope, onGranted }: {
+  error: string;
+  scope: "catalog" | "schema";
+  onGranted: () => void;
+}) {
   const [copied, setCopied] = useState(false);
   const [grantStatus, setGrantStatus] = useState<"idle" | "running" | "ok" | "fail">("idle");
   const [grantMessage, setGrantMessage] = useState("");
@@ -84,15 +88,15 @@ function PermissionErrorBlock({ error, onGranted }: { error: string; onGranted: 
     setGrantStatus("running");
     setGrantMessage("");
     try {
-      const res = await fetch("/api/setup/grant-catalog-access", { method: "POST" });
+      const res = await fetch(`/api/setup/grant-catalog-access?scope=${scope}`, { method: "POST" });
       const data = await res.json();
-      if (data.ok) {
+      if (res.ok && data.ok) {
         setGrantStatus("ok");
-        setGrantMessage(data.message);
+        setGrantMessage(data.message || "Grants applied. Retry the setup step.");
         setTimeout(onGranted, 1500);
       } else {
         setGrantStatus("fail");
-        setGrantMessage(data.message);
+        setGrantMessage(data.message || "No automatic grant was confirmed. Ask an authorized grantor to run the SQL.");
       }
     } catch {
       setGrantStatus("fail");
@@ -107,7 +111,7 @@ function PermissionErrorBlock({ error, onGranted }: { error: string; onGranted: 
       {grantSql && (
         <div className="rounded border border-gray-700 bg-gray-900 overflow-hidden">
           <div className="flex items-center justify-between px-3 py-1.5 border-b border-gray-700">
-            <span className="text-[10px] font-medium text-gray-500 uppercase tracking-wide">SQL — run as metastore admin</span>
+            <span className="text-[10px] font-medium text-gray-500 uppercase tracking-wide">SQL — run with grant authority on the named resource</span>
             <button
               onClick={handleCopy}
               className="text-[11px] font-medium text-gray-500 hover:text-white transition-colors"
@@ -135,8 +139,8 @@ function PermissionErrorBlock({ error, onGranted }: { error: string; onGranted: 
           {grantStatus === "ok" || grantStatus === "running"
             ? grantMessage
             : grantStatus === "fail"
-            ? <span className="text-red-700">{grantMessage} — copy the SQL above and ask a metastore admin to run it.</span>
-            : "Requires metastore admin rights. If this fails, copy the SQL above and ask your admin."}
+            ? <span className="text-red-700">{grantMessage}</span>
+            : "The app checks your Unity Catalog privileges before trying any grant. You can also give the SQL above to an authorized grantor."}
         </p>
       </div>
     </div>
@@ -423,7 +427,7 @@ export function SetupWizard({ onComplete, onClose, embedded }: SetupWizardProps)
         <div className="flex-1 min-h-0 overflow-y-auto px-8 py-6">
           {error && (() => {
             if (isGrantableCatalogError(error)) {
-              return <PermissionErrorBlock error={error} onGranted={() => { setError(null); }} />;
+              return <PermissionErrorBlock error={error} scope={storageChecks.schema === false ? "schema" : "catalog"} onGranted={() => { setError(null); }} />;
             }
             const accessProblem = step === "create-tables" && isAccessError(error);
             return (

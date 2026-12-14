@@ -38,6 +38,7 @@ from pydantic import BaseModel, Field
 from backend.db import lb_get_config
 from backend.report_scope import conversational_scope
 from backend.route_policy import request_email as _request_email
+from backend.route_policy import trusted_request_token
 from backend.workspace_filter import get_configured_workspace_ids
 
 router = APIRouter()
@@ -87,8 +88,8 @@ def _space_id() -> str:
 def _delegated_client(request: Request) -> WorkspaceClient:
     """Return a verified user-token client; never fall back to the app SP."""
 
-    token = (request.headers.get("x-forwarded-access-token") or "").strip()
-    forwarded_email = (request.headers.get("x-forwarded-email") or "").strip().lower()
+    token = trusted_request_token(request)
+    forwarded_email = _request_email(request)
     host = (os.environ.get("DATABRICKS_HOST") or "").strip()
     if not token or not forwarded_email or not host:
         raise HTTPException(
@@ -102,7 +103,7 @@ def _delegated_client(request: Request) -> WorkspaceClient:
         client = WorkspaceClient(host=host, token=token, auth_type="pat")
         delegated_email = str(client.current_user.me().user_name or "").strip().lower()
     except Exception as exc:  # noqa: BLE001
-        logger.warning("[conversational] delegated identity verification failed: %s", exc)
+        logger.warning("[conversational] delegated identity verification failed (%s)", type(exc).__name__)
         raise HTTPException(
             status_code=503,
             detail=(

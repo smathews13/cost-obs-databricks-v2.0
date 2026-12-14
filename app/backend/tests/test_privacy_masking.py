@@ -33,11 +33,23 @@ def test_identity_and_query_masking_preserves_response_shape(monkeypatch):
 
 def test_identity_masking_fails_closed_without_pseudonym_key(monkeypatch):
     monkeypatch.delenv("COST_OBS_MASKING_KEY", raising=False)
+    monkeypatch.delenv("DATABRICKS_CLIENT_SECRET", raising=False)
     assert privacy.mask_payload(
         {"requester": "alice@example.com"},
         mask_identities=True,
         mask_query_text=False,
     ) == {"requester": "[masked identity]"}
+
+
+def test_apps_key_keeps_report_aliases_distinct_without_a_separate_setting(monkeypatch):
+    monkeypatch.delenv("COST_OBS_MASKING_KEY", raising=False)
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "test-app-secret")
+    payload = [{"userId": "123"}, {"executed_by": "123"}, {"userId": "456"}]
+    masked = privacy.mask_payload(payload, mask_identities=True, mask_query_text=True)
+    assert masked[0]["userId"].startswith("identity-")
+    assert masked[0]["userId"] == masked[1]["executed_by"]
+    assert masked[0]["userId"] != masked[2]["userId"]
+    assert privacy.mask_payload(payload, mask_identities=True, mask_query_text=True) == masked
 
 
 def test_masking_config_fails_closed_even_after_caching_an_unmasked_policy():
@@ -80,6 +92,7 @@ def test_settings_expose_and_accept_masking_controls(monkeypatch):
 
 def test_sql_payload_masks_previews_and_keeps_user_metrics(monkeypatch):
     monkeypatch.delenv("COST_OBS_MASKING_KEY", raising=False)
+    monkeypatch.delenv("DATABRICKS_CLIENT_SECRET", raising=False)
     masked = privacy.mask_payload({
         "top_queries": [{"statement_preview": "SELECT sensitive_text", "cost": 9}],
         "users": [{"executed_by": "alice@example.com", "query_count": 8, "total_spend": 42}],

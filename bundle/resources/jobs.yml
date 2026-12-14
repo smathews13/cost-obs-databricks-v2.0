@@ -20,7 +20,7 @@ resources:
           environment_key: default
 
         - task_key: bootstrap_lakebase
-          description: Create schema, OAuth role, grants, ALTER DEFAULT PRIVILEGES, setup_state table
+          description: Create dedicated app schemas, roles, and object-level app state grants
           depends_on:
             - task_key: validate
           notebook_task:
@@ -52,9 +52,9 @@ resources:
 
         - task_key: build_gold
           description: >
-            Build warehouse gold (full on fresh, incremental on v1 upgrade) and
-            copy dashboard aggregates into Lakebase so the app does not wait on
-            a Settings rebuild.
+            Build warehouse gold (full on fresh, incremental on v1 upgrade),
+            copy dashboard aggregates into Lakebase, and grant the app identity
+            access to the named objects.
           timeout_seconds: 14400
           depends_on:
             - task_key: migrate_delta
@@ -69,6 +69,7 @@ resources:
               DEPLOYMENT_MODE: ${var.deployment_mode}
               LOOKBACK_DAYS: "180"
               AI_GATEWAY_USAGE_TABLE: ${var.ai_gateway_usage_table}
+              APP_NAME: ${var.app_name}
           environment_key: default
 
         - task_key: seed_genie

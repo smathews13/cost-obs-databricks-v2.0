@@ -18,8 +18,9 @@ A test fails if this file is out of date.
 | Role | Who |
 |---|---|
 | public | Anyone who can reach the app; no data |
-| viewer | Any signed-in app user (workspace CAN_USE on the app) |
-| viewer (redacted) | Any signed-in user; IDs, hosts, service principals, deployers and Genie space lists are removed for non-admins |
+| signed_in | Workspace app access; only the caller's own app identity and role |
+| viewer | Signed-in user explicitly assigned the Consumer role, or an app admin |
+| viewer (redacted) | Same entitlement; infrastructure details are removed for non-admins |
 | admin | App owner or admin in app permissions |
 
 | Principal | Meaning |
@@ -30,9 +31,14 @@ A test fails if this file is out of date.
 | user_identity | Reads only the signed-in user's identity |
 | none | No data access |
 
-Setup steps also check the signed-in admin's workspace, metastore and catalog
-roles before changing anything (`GET /api/setup/role-preflight`); account admin
-is needed only for audit-log access.
+`CAN_USE` is necessary to open the app but does not grant report access. An app
+admin must explicitly assign each reader in Settings → User permissions. Reports
+use the app's configured workspace scope, not the viewer's personal Unity
+Catalog permissions. Viewer report responses (including data used by exports)
+always mask identity and SQL fields; admin report masking is configurable.
+
+Delegated Unity Catalog grants require the signed-in app admin's own authority
+for the target securable (`GET /api/setup/role-preflight`).
 
 | Method | Path | Principal | Minimum role | Kind |
 |---|---|---|---|---|

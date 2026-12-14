@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-import fitz
+import pymupdf
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "docs" / "cost-obs-thumbnail-v2.svg"
@@ -18,10 +18,9 @@ OUTPUTS = (
 
 
 def render() -> bytes:
-    document = fitz.open(stream=SOURCE.read_bytes(), filetype="svg")
-    page = document[0]
-    pixmap = page.get_pixmap(matrix=fitz.Matrix(1, 1), alpha=False)
-    return pixmap.tobytes("png")
+    with pymupdf.open(stream=SOURCE.read_bytes(), filetype="svg") as document:
+        pixmap = document[0].get_pixmap(matrix=pymupdf.Matrix(1, 1), alpha=False)
+        return pixmap.tobytes("png")
 
 
 def main() -> int:

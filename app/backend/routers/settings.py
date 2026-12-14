@@ -956,16 +956,6 @@ async def _get_tables_status_inner(request: Request):
     global _tables_cache, _tables_cache_ts
     from backend.db import _user_token, execute_query, get_catalog_schema
 
-    # Read the raw forwarded token directly — _auth_mode may be locked to "sp"
-    # (e.g. warehouse was cold on startup and the scope check failed), which forces
-    # _user_token to "" even when x-forwarded-access-token IS present.  Reading the
-    # header directly bypasses that lock and ensures table checks always run as the
-    # user when the SQL scope is configured.
-    _captured_token = (
-        request.headers.get("x-forwarded-access-token", "")
-        or _user_token.get()
-    )
-
     MV_TABLES = [
         "daily_usage_summary",
         "daily_product_breakdown",
@@ -2671,125 +2661,56 @@ def _normalized_permission_rows(
 
 
 def _load_user_permissions() -> dict:
-    """Load permissions — Lakebase first, then UC Delta table, then local file.
+    """Use the same authority as the request policy."""
+    from backend.routers.user import load_permissions
 
-    Sets "unavailable" when the store exists but couldn't be read, so callers don't
-    mistake an outage for a fresh install with no admins.
-    """
-    from backend.routers.user import _permission_store_missing
-
-    read_failed = False
-    # Primary: Lakebase user_permissions
-    try:
-        from backend.db import lakebase_available, lakebase_query
-        if lakebase_available():
-            read_failed = True
-            rows = lakebase_query(
-                "SELECT subject_id, role FROM user_permissions WHERE subject_type = 'user'"
-            )
-            read_failed = False
-            perms = _permissions_from_role_rows(rows or [], "subject_id")
-            if perms["admins"] or perms["consumers"]:
-                return perms
-    except Exception as e:
-        if _permission_store_missing(e):
-            read_failed = False
-        logger.debug("Lakebase permissions read failed, will try UC: %s", e)
-    try:
-        from backend.db import execute_query
-        _ensure_permissions_table()
-        table = _permissions_table()
-        rows = execute_query(f"SELECT role, email FROM {table}", None, no_cache=True)
-        perms = _permissions_from_role_rows(rows or [], "email")
-        if perms["admins"] or perms["consumers"]:
-            logger.info(
-                "Loaded permissions from Delta table (%d admins, %d consumers)",
-                len(perms["admins"]),
-                len(perms["consumers"]),
-            )
-            return perms
-    except Exception as e:
-        if _table_missing(e) or _permission_store_missing(e):
-            logger.debug("Could not load permissions from Delta table (not yet created): %s", e)
-        else:
-            logger.warning(f"Could not load permissions from Delta table: {e}")
-            read_failed = True
-
-    # Fallback: local file (ephemeral — only useful in dev)
-    try:
-        if os.path.exists(USER_PERMISSIONS_FILE):
-            with open(USER_PERMISSIONS_FILE) as f:
-                data = json.load(f)
-            result = {
-                "admins": data.get("admins", []),
-                "consumers": data.get("consumers", []),
-            }
-            if data.get("owner"):
-                result["owner"] = data["owner"]
-            return result
-    except (json.JSONDecodeError, IOError):
-        pass
-    if read_failed:
-        return {"admins": [], "consumers": [], "unavailable": True}
-    return {"admins": [], "consumers": []}
+    return load_permissions()
 
 
 def _save_user_permissions_to_table(
     admins: list[str],
     consumers: list[str],
     *,
+    actor: str,
+    previous: dict,
+    action: str = "roles",
     owner: str | None = None,
 ) -> None:
-    """Write permissions (replaces all user rows). Lakebase primary; UC dual-write.
-
-    Security-sensitive: if NEITHER store succeeds we raise, so an admin change
-    is never silently lost. Owner is persisted as role='owner' when supplied
-    (or as the first admin when omitted).
-    """
-    from backend.db import clear_query_cache, execute_write, lakebase_available, lakebase_execute
+    """Atomically replace user permissions in the one configured authority."""
+    from backend import access_audit
+    from backend.db import clear_query_cache, execute_write, get_pg_conn
     pairs, normalized_admins, normalized_consumers, _normalized_owner = (
         _normalized_permission_rows(admins, consumers, owner=owner)
     )
 
-    # Primary: Lakebase user_permissions (subject_id = email, subject_type = 'user')
-    lb_ok = False
-    if lakebase_available():
-        try:
-            lakebase_execute("DELETE FROM user_permissions WHERE subject_type = 'user'")
-            for role, email in pairs:
-                lakebase_execute(
+    use_lakebase = bool(os.getenv("ENDPOINT_NAME") or os.getenv("PGHOST"))
+    if use_lakebase:
+        with get_pg_conn() as conn, conn.cursor() as cur:
+            cur.execute("LOCK TABLE user_permissions IN SHARE ROW EXCLUSIVE MODE")
+            cur.execute("SELECT subject_id, role FROM user_permissions WHERE subject_type = 'user'")
+            previous = _permissions_from_role_rows([
+                row if isinstance(row, dict) else {"subject_id": row[0], "role": row[1]}
+                for row in cur.fetchall()
+            ], "subject_id")
+            cur.execute("DELETE FROM user_permissions WHERE subject_type = 'user'")
+            cur.executemany(
                     "INSERT INTO user_permissions (subject_id, subject_type, role) "
-                    "VALUES (%s, 'user', %s) "
-                    "ON CONFLICT (subject_id) DO UPDATE "
-                    "  SET role = EXCLUDED.role, subject_type = 'user', granted_at = now()",
-                    (email, role),
-                )
-            lb_ok = True
-        except Exception as e:
-            logger.warning("Could not save permissions to Lakebase: %s", e)
-
-    # UC Delta: best-effort dual-write when Lakebase succeeded, otherwise the
-    # primary store (propagate errors so a total failure surfaces).
-    try:
+                    "VALUES (%s, 'user', %s)",
+                    [(email, role) for role, email in pairs],
+            )
+    else:
         _ensure_permissions_table()
         table = _permissions_table()
-        execute_write(f"DELETE FROM {table}", None)
-        for role, email in pairs:
-            execute_write(
-                f"INSERT INTO {table} (role, email) VALUES (:role, :email)",
-                {"role": role, "email": email},
-            )
-    except Exception as e:
-        if lb_ok:
-            logger.debug("UC dual-write of permissions failed (non-fatal, Lakebase is primary): %s", e)
-        else:
-            raise
+        values = ", ".join(f"(:role_{i}, :email_{i})" for i in range(len(pairs)))
+        params = {f"{key}_{i}": value for i, pair in enumerate(pairs) for key, value in zip(("role", "email"), pair)}
+        execute_write(f"INSERT OVERWRITE {table} (role, email) VALUES {values}", params)
+    access_audit.roles_saved(actor, previous, pairs, action)
     clear_query_cache("perms")
     logger.info(
         "Saved user permissions (%d admins, %d consumers; lakebase=%s)",
         len(normalized_admins),
         len(normalized_consumers),
-        lb_ok,
+        use_lakebase,
     )
 
 
@@ -2860,7 +2781,7 @@ async def get_user_permissions(request: Request) -> dict:
 
 @router.post("/user-permissions")
 async def save_user_permissions(request: Request, data: UserPermissionsModel) -> dict:
-    """Save permissions to Delta table."""
+    """Save permissions to the configured role store."""
     _require_admin(request)
     normalized_admins = list(dict.fromkeys(
         email.strip() for email in data.admins if email.strip()
@@ -2911,16 +2832,13 @@ async def save_user_permissions(request: Request, data: UserPermissionsModel) ->
         _save_user_permissions_to_table(
             normalized_admins,
             normalized_consumers,
+            actor=_request_email(request),
+            previous=current_permissions,
             owner=owner_email or None,
-        )
-        logger.info(
-            "Permissions saved to Delta table (%s admins, %s consumers)",
-            len(normalized_admins),
-            len(normalized_consumers),
         )
         return {"status": "ok"}
     except Exception as e:
-        logger.error(f"Failed to save permissions: {e}")
+        logger.error("Failed to save permissions (%s)", type(e).__name__)
         raise HTTPException(status_code=500, detail="Failed to save permissions — check server logs")
 
 

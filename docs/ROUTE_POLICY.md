@@ -7,8 +7,9 @@ A test fails if this file is out of date.
 | Role | Who |
 |---|---|
 | public | Anyone who can reach the app; no data |
-| viewer | Any signed-in app user (workspace CAN_USE on the app) |
-| viewer (redacted) | Any signed-in user; IDs, hosts, service principals, deployers and Genie space lists are removed for non-admins |
+| signed_in | Workspace app access; only the caller's own app identity and role |
+| viewer | Signed-in user explicitly assigned the Consumer role, or an app admin |
+| viewer (redacted) | Same entitlement; infrastructure details are removed for non-admins |
 | admin | App owner or admin in app permissions |
 
 | Principal | Meaning |
@@ -19,9 +20,14 @@ A test fails if this file is out of date.
 | user_identity | Reads only the signed-in user's identity |
 | none | No data access |
 
-Setup steps also check the signed-in admin's workspace, metastore and catalog
-roles before changing anything (`GET /api/setup/role-preflight`); account admin
-is needed only for audit-log access.
+`CAN_USE` is necessary to open the app but does not grant report access. An app
+admin must explicitly assign each reader in Settings → User permissions. Reports
+use the app's configured workspace scope, not the viewer's personal Unity
+Catalog permissions. Viewer report responses (including data used by exports)
+always mask identity and SQL fields; admin report masking is configurable.
+
+Delegated Unity Catalog grants require the signed-in app admin's own authority
+for the target securable (`GET /api/setup/role-preflight`).
 
 | Method | Path | Principal | Minimum role | Kind |
 |---|---|---|---|---|
@@ -44,7 +50,7 @@ is needed only for audit-log access.
 | GET | `/api/apps/dashboard-bundle` | app_sp | viewer | report |
 | GET | `/api/apps/kpi-trend` | app_sp | viewer | report |
 | GET | `/api/apps/summary` | app_sp | viewer | report |
-| GET | `/api/apps/thumbnail` | app_sp | viewer | report |
+| GET | `/api/apps/thumbnail` | app_sp | viewer | status |
 | GET | `/api/aws-actual/by-charge-type` | app_sp | viewer | report |
 | GET | `/api/aws-actual/by-cluster` | app_sp | viewer | report |
 | GET | `/api/aws-actual/dashboard-bundle` | app_sp | viewer | report |
@@ -97,7 +103,7 @@ is needed only for audit-log access.
 | GET | `/api/dbsql/by-user` | app_sp | viewer | report |
 | GET | `/api/dbsql/by-warehouse` | app_sp | viewer | report |
 | GET | `/api/dbsql/dashboard-bundle` | app_sp | viewer | report |
-| GET | `/api/dbsql/queries-by-user` | app_sp | viewer | report |
+| GET | `/api/dbsql/queries-by-user` | app_sp | admin | report |
 | GET | `/api/dbsql/status` | app_sp | viewer | report |
 | GET | `/api/dbsql/summary` | app_sp | viewer | report |
 | GET | `/api/dbsql/timeseries` | app_sp | viewer | report |
@@ -127,7 +133,7 @@ is needed only for audit-log access.
 | GET | `/api/health/detailed` | app_sp | admin | diagnostic |
 | GET | `/api/health/lakebase` | app_sp | viewer (redacted) | status |
 | GET | `/api/health/sql-warehouse` | app_sp | viewer (redacted) | status |
-| GET | `/api/permissions/check` | user_oauth | viewer | identity |
+| GET | `/api/permissions/check` | app_sp | admin | identity |
 | GET | `/api/ping` | none | public | status |
 | POST | `/api/prewarm` | app_sp | viewer | report |
 | GET | `/api/query-diag` | app_sp | admin | diagnostic |
@@ -219,9 +225,9 @@ is needed only for audit-log access.
 | GET | `/api/tagging/untagged/pipelines` | app_sp | viewer | report |
 | GET | `/api/tagging/untagged/warehouses` | app_sp | viewer | report |
 | GET | `/api/user/feedback-targets` | app_sp | viewer | status |
-| GET | `/api/user/me` | user_identity | viewer | identity |
+| GET | `/api/user/me` | user_identity | signed_in | identity |
 | GET | `/api/user/scope` | user_identity | viewer | identity |
-| GET | `/api/user/service-principals` | app_sp | viewer | report |
+| GET | `/api/user/service-principals` | app_sp | admin | report |
 | GET | `/api/users-groups/bundle` | app_sp | viewer | report |
 | GET | `/api/users-groups/debug-groups` | app_sp | admin | diagnostic |
 | GET | `/api/users-groups/groups-bundle` | app_sp | viewer | report |

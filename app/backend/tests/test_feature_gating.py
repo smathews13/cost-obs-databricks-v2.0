@@ -71,7 +71,7 @@ class TestCalcOverall:
 
 
 # ---------------------------------------------------------------------------
-# _build_warehouse_item — fix_sql generation on denial
+# _build_warehouse_item — warehouse ACL guidance on denial
 # ---------------------------------------------------------------------------
 
 class TestBuildWarehouseItem:
@@ -93,12 +93,12 @@ class TestBuildWarehouseItem:
         item = _build_warehouse_item(self._denied_result(), "wh-123", "sp-abc")
         assert item["granted"] is False
 
-    def test_denied_includes_fix_sql(self):
+    def test_denied_explains_how_to_fix_the_warehouse_acl(self):
         item = _build_warehouse_item(self._denied_result(), "wh-123", "sp-abc")
-        assert "fix_sql" in item
-        assert "GRANT CAN_USE" in item["fix_sql"]
-        assert "wh-123" in item["fix_sql"]
-        assert "sp-abc" in item["fix_sql"]
+        assert "fix_sql" not in item
+        assert "Permissions tab" in item["error"]
+        assert "grant Can use to sp-abc" in item["error"]
+        assert "wh-123" in item["error"]
 
     def test_denied_includes_error_message(self):
         item = _build_warehouse_item(self._denied_result(), "wh-123", "sp-abc")

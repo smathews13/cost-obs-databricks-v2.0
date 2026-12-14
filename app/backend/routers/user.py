@@ -1,7 +1,6 @@
 """User endpoints."""
 
 import asyncio
-import json
 import logging
 import os
 import time
@@ -13,14 +12,6 @@ from backend.route_policy import request_email as _request_email
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-
-SETTINGS_DIR = os.path.join(os.path.dirname(__file__), "..", "..", ".settings")
-USER_PERMISSIONS_FILE = os.path.join(SETTINGS_DIR, "user_permissions.json")
-
-# In-memory TTL cache — avoids a Delta query on every authenticated request.
-_perm_cache: dict = {}
-_perm_cache_at: float = 0.0
-_PERM_CACHE_TTL = 60.0  # seconds
 
 # Service-principal display-name lookup — application_id -> display_name.
 # Fetched via WorkspaceClient once per day since SPs rarely change; falls back
@@ -56,12 +47,20 @@ ROLE_CAPABILITIES = {
         "can_manage_users": False,
         "can_manage_data": False,
     },
+    "restricted": {
+        "summary": "Can open the app but has not been granted access to reports.",
+        "can_view_dashboards": False,
+        "can_view_settings": False,
+        "can_manage_settings": False,
+        "can_manage_users": False,
+        "can_manage_data": False,
+    },
 }
 
 
 def get_role_capabilities(role: str) -> dict[str, Any]:
     """Return a copy of the route/UI capabilities for an app role."""
-    return dict(ROLE_CAPABILITIES.get(role, ROLE_CAPABILITIES["consumer"]))
+    return dict(ROLE_CAPABILITIES.get(role, ROLE_CAPABILITIES["restricted"]))
 
 
 def _collect_sp_names(sp_iter) -> dict[str, str]:
@@ -132,105 +131,29 @@ def _list_service_principals_sync() -> dict[str, str]:
     return out
 
 
-async def _load_permissions() -> dict:
-    """Load permissions from Delta table, then local file. Results cached for 60s.
+def load_permissions() -> dict:
+    """Use one authority. A missing, empty or unavailable store grants nothing."""
+    from backend.db import execute_query, get_catalog_schema, lakebase_query
 
-    On Delta failure, returns the last known-good cached value so a transient
-    warehouse blip does not temporarily grant everyone admin access.
-    """
-    global _perm_cache, _perm_cache_at
-
-    now = time.monotonic()
-    if _perm_cache and (now - _perm_cache_at) < _PERM_CACHE_TTL:
-        return _perm_cache
-
-    read_failed = False
-    # Primary: Lakebase user_permissions
+    unavailable = {"admins": [], "consumers": [], "unavailable": True}
     try:
-        from backend.db import lakebase_available, lakebase_query
-        if lakebase_available():
-            read_failed = True  # cleared once the query returns
-            rows = await asyncio.to_thread(
-                lakebase_query,
-                "SELECT subject_id, role FROM user_permissions WHERE subject_type = 'user'",
+        if os.getenv("ENDPOINT_NAME") or os.getenv("PGHOST"):
+            rows = lakebase_query(
+                "SELECT subject_id AS email, role FROM user_permissions WHERE subject_type = 'user'"
             )
-            read_failed = False
-            owner_emails = [
-                r["subject_id"] for r in rows
-                if r.get("role") == "owner" and r.get("subject_id")
-            ]
-            admin_emails = [
-                r["subject_id"] for r in rows
-                if r.get("role") == "admin" and r.get("subject_id")
-            ]
-            consumers = [
-                r["subject_id"] for r in rows
-                if r.get("role") == "consumer" and r.get("subject_id")
-            ]
-            admins = list(dict.fromkeys([*owner_emails, *admin_emails]))
-            consumers = [e for e in consumers if e not in admins]
-            if admins or consumers:
-                result = {"admins": admins, "consumers": consumers}
-                if owner_emails:
-                    result["owner"] = owner_emails[0]
-                _perm_cache = result
-                _perm_cache_at = now
-                return result
-    except Exception as e:
-        if _permission_store_missing(e):
-            read_failed = False
-        logger.debug("Lakebase permissions read failed, will try UC: %s", e)
-
-    try:
-        from backend.db import execute_query, get_catalog_schema
-        catalog, schema = get_catalog_schema()
-        table = f"`{catalog}`.`{schema}`.`app_user_permissions`"
-        rows = await asyncio.to_thread(execute_query, f"SELECT role, email FROM {table}", None, no_cache=True)
-        owner_emails = [
-            r["email"] for r in rows
-            if r.get("role") == "owner" and r.get("email")
-        ]
-        admin_emails = [
-            r["email"] for r in rows
-            if r.get("role") == "admin" and r.get("email")
-        ]
-        consumers = [
-            r["email"] for r in rows
-            if r.get("role") == "consumer" and r.get("email")
-        ]
-        admins = list(dict.fromkeys([*owner_emails, *admin_emails]))
-        consumers = [e for e in consumers if e not in admins]
-        if admins or consumers:
-            result = {"admins": admins, "consumers": consumers}
-            if owner_emails:
-                result["owner"] = owner_emails[0]
-            _perm_cache = result
-            _perm_cache_at = now
-            return result
-    except Exception as e:
-        if _perm_cache:
-            logger.warning("Permissions read failed (%s); using the last known permissions", e)
-            return _perm_cache
-        if _permission_store_missing(e):
-            logger.info("Permissions table not created yet: %s", e)
         else:
-            logger.error("Could not load permissions from Delta table: %s", e)
-            read_failed = True
-
-    # Fallback: local file (ephemeral, dev only)
-    try:
-        if os.path.exists(USER_PERMISSIONS_FILE):
-            with open(USER_PERMISSIONS_FILE) as f:
-                data = json.load(f)
-            result = {"admins": data.get("admins", []), "consumers": data.get("consumers", [])}
-            _perm_cache = result
-            _perm_cache_at = now
-            return result
-    except (json.JSONDecodeError, IOError):
-        pass
-    if read_failed:
-        return {"admins": [], "consumers": [], "unavailable": True}
-    return {"admins": [], "consumers": []}
+            catalog, schema = get_catalog_schema()
+            table = f"`{catalog}`.`{schema}`.`app_user_permissions`"
+            rows = execute_query(f"SELECT role, email FROM {table}", None, no_cache=True)
+    except Exception as e:
+        if _permission_store_missing(e):
+            return {"admins": [], "consumers": []}
+        logger.warning("Permissions unavailable (%s); refusing access", type(e).__name__)
+        return unavailable
+    owners = [r["email"] for r in rows if r.get("email") and r.get("role") == "owner"]
+    admins = list(dict.fromkeys([*owners, *(r["email"] for r in rows if r.get("email") and r.get("role") == "admin")]))
+    consumers = [r["email"] for r in rows if r.get("email") and r.get("role") == "consumer"]
+    return {"admins": admins, "consumers": [e for e in consumers if e not in admins], "owner": owners[0] if owners else None}
 
 
 _STORE_MISSING_MARKERS = (
@@ -267,8 +190,8 @@ def app_creator_email() -> str:
 
 
 async def _get_user_role(email: str) -> str:
-    """Return 'admin' or 'consumer' for the given email based on stored permissions."""
-    perms = await _load_permissions()
+    """Unassigned identities never inherit report access."""
+    perms = await asyncio.to_thread(load_permissions)
     needle = email.strip().lower()
     if needle in {str(item).strip().lower() for item in perms.get("admins", [])}:
         return "admin"
@@ -276,7 +199,7 @@ async def _get_user_role(email: str) -> str:
         return "consumer"
     # Missing, empty, or unreadable durable state is never authorization.
     # The bundle setup job atomically records its installer as owner.
-    return "consumer"
+    return "restricted"
 
 
 async def require_admin(request: Request) -> str:
@@ -304,11 +227,9 @@ async def get_report_scope(request: Request):
 @router.get("/me")
 async def get_current_user(request: Request):
     """Get current user information."""
-    # In Databricks Apps, user info comes from headers
     user_email = _request_email(request)
-    user_name = request.headers.get("X-Forwarded-User", user_email.split("@")[0] if "@" in user_email else user_email)
-
-    role = await _get_user_role(user_email)
+    user_name = user_email.partition("@")[0]
+    role = getattr(request.state, "cost_obs_role", None) or await _get_user_role(user_email)
     return {
         "email": user_email,
         "name": user_name,

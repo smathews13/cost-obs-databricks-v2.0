@@ -11,10 +11,11 @@ from concurrent.futures import Future as _Future
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 
+from backend import route_policy
 from backend.db import _user_token as _db_user_token
 from backend.db import get_workspace_client
 from backend.materialized_views import (
@@ -286,124 +287,6 @@ SYSTEM_TABLE_GRANTS = [
 ]
 
 
-def _grant_sp_schema_access(catalog: str, schema: str) -> dict:
-    """Grant the app SP required permissions via SQL GRANT statements.
-
-    Uses the SQL warehouse (JDBC) instead of the UC REST API to avoid the
-    'unity-catalog' OAuth scope requirement — forwarded user tokens and SP
-    m2m tokens do not carry that scope in Databricks Apps.
-
-    Runs as the calling user (set via _user_token ContextVar by the caller).
-    Returns {"ok": bool, "sp_client_id": str, "applied": int, "failed": int, "errors": list}
-    """
-    from backend.db import _user_token
-
-    sp_client_id = os.getenv("DATABRICKS_CLIENT_ID", "")
-    if not sp_client_id:
-        logger.warning("DATABRICKS_CLIENT_ID not set — skipping SP grants")
-        return {"ok": False, "sp_client_id": "", "applied": 0, "failed": 0,
-                "errors": ["DATABRICKS_CLIENT_ID not set — app has no service principal to grant"]}
-
-    p = sp_client_id  # principal name in GRANT statements
-
-    # App schema grants only — system table grants are handled by _grant_system_via_user_sql.
-    # Running system GRANT as the SP always fails (SP is not a metastore admin), so
-    # including them here just inflates the "applied" count with fake successes.
-    grant_stmts: list[tuple[str, str]] = [
-        (f"GRANT USE CATALOG ON CATALOG `{catalog}` TO `{p}`",                           f"CATALOG/{catalog}"),
-        (f"GRANT CREATE SCHEMA ON CATALOG `{catalog}` TO `{p}`",                         f"CREATE_SCHEMA/{catalog}"),
-        (f"GRANT USE SCHEMA ON SCHEMA `{catalog}`.`{schema}` TO `{p}`",                  f"SCHEMA/{catalog}.{schema}"),
-        (f"GRANT CREATE TABLE ON SCHEMA `{catalog}`.`{schema}` TO `{p}`",                f"CREATE_TABLE/{catalog}.{schema}"),
-        (f"GRANT MODIFY ON SCHEMA `{catalog}`.`{schema}` TO `{p}`",                      f"MODIFY/{catalog}.{schema}"),
-        (f"GRANT SELECT ON SCHEMA `{catalog}`.`{schema}` TO `{p}`",                      f"SELECT/{catalog}.{schema}"),
-    ]
-
-    ok = failed = 0
-    errors: list[str] = []
-
-    from backend.db import _user_token as _exec_tok
-    from backend.db import execute_query as _exec
-    for sql_stmt, label in grant_stmts:
-        ctx = _exec_tok.set("")  # force SP auth for sql scope
-        try:
-            _exec(sql_stmt, no_cache=True)
-            ok += 1
-            logger.info(f"SQL GRANT ok: {label} → {p}")
-        except Exception as e:
-            err_lower = str(e).lower()
-            # "already" = already granted (idempotent, non-fatal).
-            # "not found"/"does not exist" = catalog/schema not created yet (non-fatal, wizard handles it).
-            if any(kw in err_lower for kw in ("already", "not found", "does not exist")):
-                ok += 1
-                logger.debug(f"GRANT skipped (pre-existing or not yet created): {label}: {e}")
-            else:
-                msg = _clean_sdk_error(str(e))
-                logger.warning(f"SQL GRANT failed: {label}: {msg}")
-                errors.append(f"{label}: {msg}")
-                failed += 1
-        finally:
-            _exec_tok.reset(ctx)
-
-    logger.info(f"SP SQL grants: {ok} ok, {failed} failed for {p}")
-
-    # Warehouse CAN_USE via REST API — uses /api/2.0/permissions/ (not UC API,
-    # no unity-catalog scope required).
-    try:
-        user_tok = _user_token.get()
-        host = os.getenv("DATABRICKS_HOST", "")
-        if user_tok and host:
-            from databricks.sdk import WorkspaceClient
-            w = WorkspaceClient(host=host, token=user_tok, auth_type="pat")
-        else:
-            w = get_workspace_client()
-        _grant_warehouse_can_use(w, sp_client_id)
-    except Exception as e:
-        logger.warning(f"Warehouse CAN_USE grant failed (non-fatal): {e}")
-
-    return {
-        "ok": failed == 0,
-        "sp_client_id": sp_client_id,
-        "applied": ok,
-        "failed": failed,
-        "errors": errors,
-    }
-
-
-def _grant_warehouse_can_use(w, sp_client_id: str) -> None:
-    """Grant CAN_USE on the configured SQL warehouse to the app SP via REST API.
-
-    Called from _grant_sp_schema_access on every /api/setup/status load when
-    a user OAuth token is present. Idempotent — re-running after a redeploy
-    that creates a new SP re-grants without any manual intervention.
-    """
-    http_path = os.getenv("DATABRICKS_HTTP_PATH", "")
-    if not http_path:
-        logger.warning("DATABRICKS_HTTP_PATH not set — skipping warehouse CAN_USE grant")
-        return
-
-    # Extract warehouse ID from path like /sql/1.0/warehouses/{id}
-    parts = http_path.strip("/").split("/")
-    warehouse_id = parts[-1] if parts and parts[-1] != "warehouses" else ""
-    if not warehouse_id:
-        logger.warning(f"Cannot parse warehouse ID from http_path: {http_path}")
-        return
-
-    try:
-        w.api_client.do(
-            "PATCH",
-            f"/api/2.0/permissions/warehouses/{warehouse_id}",
-            body={
-                "access_control_list": [{
-                    "service_principal_name": sp_client_id,
-                    "permission_level": "CAN_USE",
-                }]
-            },
-        )
-        logger.info(f"Granted CAN_USE on warehouse {warehouse_id} to SP {sp_client_id}")
-    except Exception as e:
-        logger.warning(f"Failed to grant warehouse CAN_USE on {warehouse_id}: {e}")
-
-
 @router.get("/status")
 async def get_setup_status() -> dict[str, Any]:
     """Check setup status for the wizard gate.
@@ -582,27 +465,6 @@ async def get_setup_status() -> dict[str, Any]:
             "next_poll_ms": 5000,
         }
 
-    # Tables exist — but if a user OAuth token is present, re-run SP grants in the
-    # background. Each git deploy creates a new SP with no grants; auto-bootstrap only
-    # fires when tables are missing. Re-granting here is idempotent and non-fatal.
-    if all_exist:
-        user_token = _db_user_token.get()
-        if user_token:
-            import threading as _threading
-            _token_snap = user_token
-            _catalog_snap = catalog
-            _schema_snap = schema
-            _sp_id_snap = os.getenv("DATABRICKS_CLIENT_ID", "")
-            def _bg_grant():
-                tok = _db_user_token.set(_token_snap)
-                try:
-                    _grant_sp_schema_access(_catalog_snap, _schema_snap)
-                finally:
-                    _db_user_token.reset(tok)
-                if _sp_id_snap:
-                    _grant_system_via_user_sql(_token_snap, _sp_id_snap)
-            _threading.Thread(target=_bg_grant, daemon=True).start()
-
     # Core tables exist (checked above) and setup_done.json is present (either
     # pre-existing or just auto-healed). Non-core tables being absent just means
     # some SQL/job views are still building — the dashboard falls back gracefully.
@@ -763,37 +625,47 @@ async def get_bootstrap_state() -> dict[str, Any]:
     return _create_task_state.copy()
 
 
-def _build_system_grants_sql(sp_id: str) -> str:
-    """Return the full set of system table GRANT statements as a copyable SQL block."""
-    lines = []
-    for privilege, obj_type, obj_name in SYSTEM_TABLE_GRANTS:
-        parts = obj_name.split(".")
-        q = ".".join(f"`{p}`" for p in parts)
-        if obj_type == "CATALOG":
-            lines.append(f"GRANT USE CATALOG ON CATALOG {q} TO `{sp_id}`;")
-        elif obj_type == "SCHEMA":
-            lines.append(f"GRANT USE SCHEMA ON SCHEMA {q} TO `{sp_id}`;")
-        elif obj_type == "TABLE":
-            lines.append(f"GRANT SELECT ON TABLE {q} TO `{sp_id}`;")
-    return "\n".join(lines)
+def _grant_identifier(part: str) -> str:
+    return "`" + part.replace("`", "``") + "`"
 
 
-def _grant_system_via_user_sql(user_token: str, sp_id: str) -> dict:
-    """Try SQL GRANT on system tables using the calling user's forwarded token.
+def _system_grants(sp_id: str) -> list[tuple[str, str]]:
+    return [
+        (
+            f"GRANT {privilege} ON {obj_type} "
+            f"{'.'.join(_grant_identifier(part) for part in obj_name.split('.'))} TO {_grant_identifier(sp_id)}",
+            obj_name,
+        )
+        for privilege, obj_type, obj_name in SYSTEM_TABLE_GRANTS
+    ]
 
-    Uses databricks.sql.connect() directly with the forwarded token — the
-    documented Apps pattern for user-auth + sql scope.  Opportunistic: works
-    when the app has user auth + sql scope configured AND the user is a
-    metastore admin.  Expected to fail in other configurations.
 
-    Returns {"ok", "applied", "failed", "errors", "needs_admin", "obo_scope_missing"}.
-    needs_admin=True  → user lacks privilege; surface copyable SQL for an admin.
-    obo_scope_missing → token absent or sql scope not configured on the app.
-    """
+def _storage_grants(
+    catalog: str, schema: str, sp_id: str,
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    cat, sch, sp = map(_grant_identifier, (catalog, schema, sp_id))
+    return (
+        [(f"GRANT USE CATALOG ON CATALOG {cat} TO {sp}", catalog)],
+        [(f"GRANT {p} ON SCHEMA {cat}.{sch} TO {sp}", f"{catalog}.{schema}")
+         for p in ("USE SCHEMA", "CREATE TABLE")],
+    )
+
+
+def _manual_grants_sql(stmts: list[tuple[str, str]]) -> str:
+    return "\n".join(f"{stmt};" for stmt, _ in stmts)
+
+
+def _apply_caller_grants(user_token: str, grant_stmts: list[tuple[str, str]]) -> dict[str, Any]:
+    """Execute delegated SQL directly: the shared query runner retries as the app SP."""
+    def failed_result(message: str, *, obo_scope_missing: bool = False) -> dict[str, Any]:
+        return {
+            "ok": False, "applied": 0, "failed": len(grant_stmts), "errors": [message],
+            "needs_admin": False, "obo_scope_missing": obo_scope_missing,
+            "grants_sql": _manual_grants_sql(grant_stmts),
+        }
+
     if not user_token:
-        return {"ok": False, "applied": 0, "failed": 0,
-                "errors": ["No forwarded user token available"],
-                "needs_admin": False, "obo_scope_missing": True}
+        return failed_result("No verified Databricks user token is available.", obo_scope_missing=True)
 
     host = os.getenv("DATABRICKS_HOST", "")
     http_path = os.getenv("DATABRICKS_HTTP_PATH", "")
@@ -802,186 +674,121 @@ def _grant_system_via_user_sql(user_token: str, sp_id: str) -> dict:
         if wh_id:
             http_path = f"/sql/1.0/warehouses/{wh_id}"
     if not host or not http_path:
-        return {"ok": False, "applied": 0, "failed": 0,
-                "errors": ["Warehouse not configured — complete warehouse setup first"],
-                "needs_admin": False, "obo_scope_missing": False}
+        return failed_result("Warehouse is not configured. Complete warehouse setup first.")
 
-    grant_stmts: list[tuple[str, str]] = []
-    for privilege, obj_type, obj_name in SYSTEM_TABLE_GRANTS:
-        parts = obj_name.split(".")
-        q = ".".join(f"`{p}`" for p in parts)
-        if obj_type == "CATALOG":
-            grant_stmts.append((f"GRANT USE CATALOG ON CATALOG {q} TO `{sp_id}`", f"CATALOG/{obj_name}"))
-        elif obj_type == "SCHEMA":
-            grant_stmts.append((f"GRANT USE SCHEMA ON SCHEMA {q} TO `{sp_id}`", f"SCHEMA/{obj_name}"))
-        elif obj_type == "TABLE":
-            grant_stmts.append((f"GRANT SELECT ON TABLE {q} TO `{sp_id}`", f"TABLE/{obj_name}"))
-
-    ok = failed = 0
+    applied = 0
+    pending = list(grant_stmts)
     errors: list[str] = []
     needs_admin = False
     obo_scope_missing = False
-
-    sql_host = host.removeprefix("https://").removeprefix("http://")
     try:
         from databricks import sql as dbsql
-        conn = dbsql.connect(
-            server_hostname=sql_host,
+
+        with dbsql.connect(
+            server_hostname=host.removeprefix("https://").removeprefix("http://").rstrip("/"),
             http_path=http_path,
             access_token=user_token,
-        )
-    except Exception as e:
-        err_lower = str(e).lower()
-        if any(kw in err_lower for kw in ("scope", "oauth", "token", "auth")):
-            obo_scope_missing = True
-        logger.warning(f"User SQL GRANT connect failed: {_clean_sdk_error(str(e))}")
-        return {"ok": False, "applied": 0, "failed": len(grant_stmts),
-                "errors": [_clean_sdk_error(str(e))],
-                "needs_admin": False, "obo_scope_missing": obo_scope_missing}
-
-    try:
-        with conn.cursor() as cursor:
+        ) as conn, conn.cursor() as cursor:
             for sql_stmt, label in grant_stmts:
                 try:
                     cursor.execute(sql_stmt)
-                    ok += 1
-                    logger.info(f"User SQL GRANT ok: {label} → {sp_id}")
                 except Exception as e:
-                    err_lower = str(e).lower()
-                    if "already" in err_lower:
-                        ok += 1
-                        logger.debug(f"User SQL GRANT already exists: {label}")
-                    elif any(kw in err_lower for kw in (
-                        "insufficient", "permission", "denied",
-                        "unauthorized", "forbidden",
-                    )):
-                        needs_admin = True
-                        failed += 1
-                        errors.append(f"{label}: {_clean_sdk_error(str(e))}")
-                    elif any(kw in err_lower for kw in ("scope", "required scopes", "oauth")):
+                    msg = _clean_sdk_error(str(e)).replace(user_token, "[redacted]")
+                    lower = msg.lower()
+                    if any(kw in lower for kw in ("scope", "oauth", "invalid token", "expired token")):
                         obo_scope_missing = True
-                        failed += 1
-                        errors.append(f"{label}: {_clean_sdk_error(str(e))}")
-                    elif "system.access.audit" in label and any(
-                        kw in err_lower for kw in ("not found", "does not exist", "table_or_view_not_found", "no such")
-                    ):
-                        # Audit schema not yet enabled in Account Console — GRANT can't
-                        # succeed until an account admin enables System Tables > access.
-                        failed += 1
+                        errors.append(f"{label}: {msg}")
+                        break  # Other statements cannot use an expired or under-scoped token either.
+                    if label in {"system.access", "system.access.audit"} and _uc_not_found(lower):
                         errors.append(
-                            "system.access.audit: Audit log schema not enabled — "
-                            "an account admin must enable System Tables > access schema "
-                            "in the Databricks Account Console before this grant can be applied."
+                            f"{label}: Audit table not found. Ask an account or metastore admin to check "
+                            "system schema availability, then ask a metastore admin to apply the SQL."
                         )
-                        logger.warning("system.access.audit GRANT skipped — access schema not enabled at account level")
                     else:
-                        failed += 1
-                        errors.append(f"{label}: {_clean_sdk_error(str(e))}")
-    finally:
-        conn.close()
+                        needs_admin |= _uc_permission_denied(lower)
+                        errors.append(f"{label}: {msg}")
+                else:
+                    applied += 1
+                    pending.remove((sql_stmt, label))
+    except Exception as e:
+        msg = _clean_sdk_error(str(e)).replace(user_token, "[redacted]")
+        errors.append(f"Could not use the warehouse as the signed-in user: {msg}")
+        obo_scope_missing = any(kw in msg.lower() for kw in ("scope", "oauth", "token", "auth"))
 
-    logger.info(f"User SQL system grants: {ok} ok, {failed} failed "
-                f"(needs_admin={needs_admin}, obo_scope_missing={obo_scope_missing})")
-    return {"ok": failed == 0, "applied": ok, "failed": failed, "errors": errors,
-            "needs_admin": needs_admin, "obo_scope_missing": obo_scope_missing}
+    return {
+        "ok": not pending, "applied": applied, "failed": len(pending), "errors": errors,
+        "needs_admin": needs_admin, "obo_scope_missing": obo_scope_missing,
+        "grants_sql": _manual_grants_sql(pending),
+    }
+
+
+def _uc_not_found(message: str) -> bool:
+    return any(s in message for s in ("not found", "not_found", "does not exist", "no such", "404"))
+
+
+def _uc_permission_denied(message: str) -> bool:
+    return any(s in message for s in (
+        "permission", "privilege", "denied", "forbidden", "unauthorized", "insufficient", "403",
+    ))
 
 
 @router.get("/role-preflight", dependencies=[Depends(require_admin)])
 async def role_preflight_endpoint(request: Request) -> dict[str, Any]:
-    """Roles the signed-in admin has, and what each setup action needs, before any change."""
-    import asyncio as _asyncio
-
+    """Report what can be verified as the signed-in admin, without mutating grants."""
     from backend.role_preflight import preflight
 
-    catalog, _ = get_catalog_schema()
-    user_token = request.headers.get("x-forwarded-access-token", "")
-    return await _asyncio.to_thread(preflight, user_token, catalog)
-
-
-def _preflight_or_412(request: Request, action: str) -> dict[str, Any]:
-    """Raise 412 naming the missing roles before a privileged setup step mutates anything."""
-    from backend.role_preflight import caller_roles, evaluate
-
-    catalog, _ = get_catalog_schema()
-    roles = caller_roles(request.headers.get("x-forwarded-access-token", ""), catalog)
-    result = evaluate(action, roles)
-    if result["missing"]:
-        raise HTTPException(
-            status_code=412,
-            detail={
-                "message": "Your account is missing a role this setup step needs. Nothing was changed.",
-                "action": action,
-                "missing_roles": result["missing"],
-                "required": result["required"],
-            },
-        )
+    user_token = route_policy.trusted_request_token(request) or ""
+    catalog, schema = get_catalog_schema()
+    result = await asyncio.to_thread(preflight, user_token, catalog, schema, expected_email=_request_email(request))
+    if sp_id := os.getenv("DATABRICKS_CLIENT_ID", ""):
+        catalog_stmts, schema_stmts = _storage_grants(catalog, schema, sp_id)
+        result["manual_grants"] = {
+            "catalog_sql": _manual_grants_sql(catalog_stmts) if catalog else "",
+            "schema_sql": _manual_grants_sql(schema_stmts) if catalog and schema else "",
+            "system_sql": _manual_grants_sql(_system_grants(sp_id)),
+            "warehouse": (
+                f"Ask a warehouse manager to grant Can use to {sp_id} in the SQL warehouse's Permissions tab."
+            ),
+        }
     return result
+
+
+def _blocked_grants(check: dict, stmts: list[tuple[str, str]], authority: str, *, token_present: bool) -> dict:
+    if check["missing"]:
+        reason = "The signed-in user lacks the required grant authority."
+    else:
+        reason = "The app could not verify the signed-in user's grant authority."
+    return {
+        "ok": False, "status": "partial", "role_preflight": check,
+        "applied": 0, "failed": len(stmts), "errors": [reason], "needs_admin": True,
+        "obo_scope_missing": not token_present,
+        "message": f"{reason} No grants were attempted. Ask {authority} to run the SQL in Databricks.",
+        "grants_sql": _manual_grants_sql(stmts),
+    }
 
 
 @router.post("/grant-sp-system-access", dependencies=[Depends(require_admin)])
 async def grant_sp_system_access(request: Request) -> dict[str, Any]:
-    """Re-run all SP grants using the current user's OAuth token.
-
-    Call this after a git deploy when the new SP is missing system table or
-    app schema grants. Requires the calling user to be a metastore admin or
-    account admin so the GRANT statements succeed on system tables.
-    Returns a summary of how many grants were applied.
-    """
-    from backend.materialized_views import get_catalog_schema
-
-    user_token = request.headers.get("x-forwarded-access-token", "")
-    sp_id = os.getenv("DATABRICKS_CLIENT_ID", "")
-    catalog, schema = get_catalog_schema()
-
-    # App catalog grants run as SP (SP owns the catalog, has sql scope).
-    # Set _db_user_token so the warehouse CAN_USE sub-grant inside
-    # _grant_sp_schema_access uses the user's token (has CAN_MANAGE on warehouse).
-    pre_tok = _db_user_token.set(user_token)
-    try:
-        app_result = _grant_sp_schema_access(catalog, schema)
-    finally:
-        _db_user_token.reset(pre_tok)
-
-    # System table grants — try as the calling user via SQL warehouse (requires
-    # user auth + sql scope + metastore admin).  Opportunistic: fall back to
-    # copyable SQL when token lacks scope or user lacks privilege.
-    import asyncio as _pf_asyncio
-
+    """Grant system-table access as a verified metastore admin, never as the app."""
     from backend.role_preflight import caller_roles, evaluate
 
-    system_check = evaluate(
-        "grant-sp-system-access",
-        await _pf_asyncio.to_thread(caller_roles, user_token, catalog),
-    )
-    if system_check["missing"]:
-        # Known not to be a metastore admin: do not attempt system grants.
-        sys_result = {"applied": 0, "failed": 1, "errors": ["metastore_admin role required"], "skipped_by_preflight": True}
+    user_token = route_policy.trusted_request_token(request) or ""
+    sp_id = os.getenv("DATABRICKS_CLIENT_ID", "")
+    if not sp_id:
+        raise HTTPException(status_code=412, detail="The app service principal is not configured.")
+    catalog, schema = get_catalog_schema()
+    roles = await asyncio.to_thread(caller_roles, user_token, expected_email=_request_email(request))
+    check = evaluate("grant-sp-system-access", roles)
+    stmts = _system_grants(sp_id)
+    if not check["allowed"]:
+        result = _blocked_grants(check, stmts, "a metastore admin", token_present=bool(user_token))
     else:
-        sys_result = _grant_system_via_user_sql(user_token, sp_id)
-
-    total_applied = app_result["applied"] + sys_result["applied"]
-    total_failed = app_result["failed"] + sys_result["failed"]
-    all_errors = app_result.get("errors", []) + sys_result.get("errors", [])
-
-    # Build copyable SQL for any failed system grants so the UI can surface it
-    # with a "Run as metastore admin" label.
-    # Always show copyable SQL when grants couldn't be applied (failed OR no token).
-    # system.access.audit requires account-admin; other tables need metastore admin.
-    grants_sql = _build_system_grants_sql(sp_id) if (sys_result["failed"] > 0 or sys_result.get("obo_scope_missing")) else None
-
+        result = await asyncio.to_thread(_apply_caller_grants, user_token, stmts)
+        if not result["ok"]:
+            result["message"] = "Ask a metastore admin to run the remaining SQL in Databricks."
     return {
-        "role_preflight": system_check,
-        "ok": total_failed == 0,
-        "status": "ok" if total_failed == 0 else "partial",
-        "catalog": catalog,
-        "schema": schema,
-        "sp_client_id": sp_id,
-        "applied": total_applied,
-        "failed": total_failed,
-        "errors": all_errors,
-        "needs_admin": sys_result.get("needs_admin", False),
-        "obo_scope_missing": sys_result.get("obo_scope_missing", False),
-        "grants_sql": grants_sql,
+        **result, "role_preflight": check, "status": "ok" if result["ok"] else "partial",
+        "catalog": catalog, "schema": schema, "sp_client_id": sp_id,
     }
 
 
@@ -1089,9 +896,6 @@ async def create_tables(
 
     if run_in_background:
         import time as _time
-        # Before the state turns 'running': if this stalled or raised after it, no
-        # build would start and every retry would be refused as already in progress.
-        grant_to = await _admin_installer_email(request)
         _create_task_state["status"] = "running"
         _create_task_state["error"] = None
         _create_task_state["started_at"] = _time.monotonic()
@@ -1101,18 +905,7 @@ async def create_tables(
         _create_task_state["table_results"] = {}
         _create_task_state["user_grants"] = None
         _persist_task_state()
-        # Read the raw header token directly — _auth_mode may have been locked to "sp"
-        # (e.g. after a scope error on a previous request), which forces _db_user_token
-        # to "" even when x-forwarded-access-token IS present in the request.
-        # Setup operations must always run as the user, not the SP.
-        _token_snap = (
-            request.headers.get("x-forwarded-access-token", "")
-            or _db_user_token.get()
-        )
-        background_tasks.add_task(
-            _create_tables_task, target_catalog, target_schema, _token_snap,
-            grant_to or "", grant_to is not None,
-        )
+        background_tasks.add_task(_create_tables_task, target_catalog, target_schema)
         return {
             "status": "started",
             "message": "Table creation started in background. Check /api/setup/status for progress.",
@@ -1121,7 +914,11 @@ async def create_tables(
         }
     else:
         # Run synchronously (blocking)
-        results = create_materialized_views(target_catalog, target_schema)
+        tok = _db_user_token.set("")
+        try:
+            results = await asyncio.to_thread(create_materialized_views, target_catalog, target_schema)
+        finally:
+            _db_user_token.reset(tok)
         return {
             "status": "completed",
             "catalog": target_catalog,
@@ -1130,26 +927,9 @@ async def create_tables(
         }
 
 
-def _create_tables_task(
-    catalog: str, schema: str, user_token: str = "", user_email: str = "", grant_installer: bool = False,
-):
-    """Background task: grants → build → verify.
-
-    The catalog-existence check is done by the frontend endpoint (user token)
-    before this task starts. This task does NOT re-check via the SP because the
-    SP has no USE CATALOG until the pre-creation grants run.
-
-    Pre-grants: Apply USE CATALOG + CREATE SCHEMA to the SP first. The
-      permissions step may have silently no-op'd these when the catalog didn't
-      exist at grant time; re-applying now that it exists is the authoritative fix.
-    3s sleep: brief propagation wait between grants and warehouse ops.
-    Phase 2 — Build: create_materialized_views runs as SP.
-    Post-grants: Apply schema-level privileges now that the schema exists, and
-      grant the installing user USE + MANAGE on the catalog and schema the SP owns.
-    Phase 3 — Verify: one-row probe on every MV table as SP with retry backoff.
-      UC grant propagation can take 10-60s; [0,10,20,30]s delays = 60s budget.
-    Only marks "done" after Phase 3 passes.
-    """
+def _create_tables_task(catalog: str, schema: str, user_token: str = ""):
+    """Build and verify app tables using only the app SP's existing privileges."""
+    # Do not consume the legacy caller-token argument; grants are explicit actions.
     import time as _time
 
     logger.info(f"Starting background table creation for {catalog}.{schema}")
@@ -1160,54 +940,8 @@ def _create_tables_task(
         _persist_task_state()
         return
 
+    tok = _db_user_token.set("")
     try:
-        # Pre-creation grants — must run before create_materialized_views.
-        # The SP needs USE CATALOG + CREATE SCHEMA before it can create the schema.
-        if user_token:
-            sp_id = os.getenv("DATABRICKS_CLIENT_ID", "")
-            pre_tok = _db_user_token.set(user_token)
-            try:
-                pre_grant = _grant_sp_schema_access(catalog, schema)
-                logger.info(
-                    f"Pre-creation grants: ok={pre_grant['ok']} "
-                    f"applied={pre_grant['applied']} failed={pre_grant['failed']}"
-                )
-                # Only hard-fail if zero grants landed — partial system-table
-                # failures are non-fatal for table creation in the app catalog.
-                if pre_grant.get("applied", 0) == 0 and pre_grant.get("failed", 0) > 0:
-                    _create_task_state["status"] = "error"
-                    _create_task_state["error"] = (
-                        f"Could not grant SP catalog access to `{catalog}`: "
-                        + "; ".join(pre_grant.get("errors", []))
-                    )
-                    _persist_task_state()
-                    return
-            finally:
-                _db_user_token.reset(pre_tok)
-
-            if sp_id:
-                sys_grant = _grant_system_via_user_sql(user_token, sp_id)
-                logger.info(
-                    f"System table grants (UC API): ok={sys_grant['ok']} "
-                    f"applied={sys_grant['applied']} failed={sys_grant['failed']}"
-                )
-                if sys_grant.get("failed", 0) > 0:
-                    logger.warning(
-                        "Some system table grants failed — SP may lack access to "
-                        "system.query.history / system.compute.clusters etc. "
-                        "Errors: %s", sys_grant.get("errors", [])
-                    )
-
-            # Brief propagation pause before the SP hits the warehouse.
-            _time.sleep(3)
-        else:
-            logger.warning(
-                "No user token for pre-creation grants — SP may lack USE CATALOG. "
-                "Proceeding; if table creation fails with a permission error, "
-                "re-run the wizard with an authenticated browser session."
-            )
-
-        # Phase 2: Build — no user token in context; all queries run as SP.
         def _on_table_event(table_name: str, event: str) -> None:
             _create_task_state["table_progress"][table_name] = event
             if event in ("done", "error"):
@@ -1266,30 +1000,6 @@ def _create_tables_task(
                 _create_task_state["table_results"][_tname] = f"error: {_clean_sdk_error(str(_te))}"
                 logger.warning("Could not bootstrap %s during setup: %s", _tname, _te)
 
-        # Post-creation grants — schema now exists so schema-level privileges
-        # (USE SCHEMA, CREATE TABLE, SELECT) actually land in UC.
-        if user_token:
-            post_tok = _db_user_token.set(user_token)
-            try:
-                _grant_sp_schema_access(catalog, schema)
-            finally:
-                _db_user_token.reset(post_tok)
-
-        # The SP owns what it just built; without these the installer can't browse
-        # or manage the app catalog. Reported to the wizard rather than failing setup.
-        # Admins only (see _admin_installer_email): the grants include MANAGE.
-        if grant_installer:
-            try:
-                _create_task_state["user_grants"] = _grant_user_catalog_visibility(
-                    catalog, schema, user_token, user_email
-                )
-            except Exception as _ge:
-                logger.warning("Installer catalog grants failed: %s", _ge)
-                _create_task_state["user_grants"] = {
-                    "ok": False, "grantee": user_email, "applied": [], "failed": [],
-                    "error": _clean_sdk_error(str(_ge)), "manual_sql": "",
-                }
-
         # Phase 3: Verify with retry backoff for grant propagation.
         retry_delays = [0, 10, 20, 30]
         last_verify: dict = {}
@@ -1328,6 +1038,8 @@ def _create_tables_task(
         _create_task_state["error"] = _clean_sdk_error(str(e))
         _persist_task_state()
         logger.error(f"Table creation failed: {e}")
+    finally:
+        _db_user_token.reset(tok)
 
 
 @router.post("/refresh-tables", dependencies=[Depends(require_admin)])
@@ -1552,37 +1264,24 @@ def _refresh_cur_tables_task(catalog: str, schema: str, s3_path: str | None):
 # ============================================================================
 
 
-@router.post("/bootstrap-admin", dependencies=[Depends(require_admin)])
-async def bootstrap_admin(request: Request) -> dict[str, Any]:
+@router.post("/bootstrap-admin")
+async def bootstrap_admin(user_email: str = Depends(require_admin)) -> dict[str, Any]:
     """Save the deploying user as admin on first-run setup completion.
 
     Admin-gated. A fresh install is not open to everyone: the bundle's setup
     job records its installer as owner before the app serves requests, and
     missing or unreadable permissions never grant admin.
     """
-    # X-Forwarded-Email is injected by Databricks Apps on Azure but may be absent on AWS.
-    # Fall back to resolving identity from the forwarded OAuth token via the SDK.
-    user_email = _request_email(request)
-    if not user_email:
-        try:
-            import asyncio as _asyncio
-
-            from backend.db import get_user_workspace_client
-            loop = _asyncio.get_running_loop()
-            me = await loop.run_in_executor(
-                None, lambda: get_user_workspace_client().current_user.me()
-            )
-            user_email = me.user_name or ""
-        except Exception as e:
-            logger.warning(f"Could not resolve user identity for bootstrap-admin: {e}")
-    if not user_email:
-        return {"status": "skipped", "reason": "no user email available"}
+    # require_admin resolves the request's verified identity. Never substitute
+    # the app principal or an unverified header for the permissions write.
+    from backend import access_audit
 
     try:
         from backend.routers.settings import _load_user_permissions, _save_user_permissions_to_table
 
         perms = _load_user_permissions()
         if perms.get("unavailable"):
+            access_audit.record("bootstrap_admin", user_email, "failed")
             return {"status": "error", "message": "Permissions could not be read; not saving admins"}
         if user_email in perms.get("admins", []):
             return {"status": "ok", "email": user_email, "role": "admin", "note": "already admin"}
@@ -1590,13 +1289,16 @@ async def bootstrap_admin(request: Request) -> dict[str, Any]:
         admins = perms.get("admins", []) + [user_email]
         consumers = perms.get("consumers", [])
 
-        _save_user_permissions_to_table(admins, consumers)
-        logger.info(f"Bootstrapped admin in Delta table: {user_email}")
+        _save_user_permissions_to_table(
+            admins, consumers, actor=user_email, previous=perms,
+            action="bootstrap_admin", owner=perms.get("owner"),
+        )
         return {"status": "ok", "email": user_email, "role": "admin"}
 
     except Exception as e:
-        logger.error(f"Bootstrap admin failed: {e}")
-        return {"status": "error", "message": str(e)}
+        access_audit.record("bootstrap_admin", user_email, "failed")
+        logger.error("Bootstrap admin failed (%s)", type(e).__name__)
+        return {"status": "error", "message": "Could not save administrator access"}
 
 
 # ============================================================================
@@ -1616,325 +1318,99 @@ def _table_results(results: dict) -> dict[str, str]:
     }
 
 
-async def _admin_installer_email(request: Request) -> str | None:
-    """The caller's email when they may receive catalog grants, else None.
+@router.post("/ensure-catalog", dependencies=[Depends(require_admin)])
+async def ensure_catalog() -> dict[str, Any]:
+    """Create or check app storage as the SP without granting it metastore privileges."""
+    catalog, schema = _configured_storage()
 
-    The grants include MANAGE on the app catalog, so only app admins get them. On a
-    fresh deploy with no admins configured everyone is admin (user._get_user_role),
-    which keeps first-time setup working.
-    """
-    from backend.routers.user import _get_user_role
-    email = _request_email(request)
-    try:
-        role = await _get_user_role(email)
-    except Exception as e:
-        logger.warning("Skipping catalog grants: could not resolve the caller's role: %s", e)
-        return None
-    if role != "admin":
-        logger.info("Skipping catalog grants for non-admin caller %s", email or "(unknown)")
-        return None
-    return email
+    def _ensure():
+        w = get_workspace_client()
+        return _ensure_sp_storage(catalog, w.catalogs.get, lambda: w.catalogs.create(name=catalog))
 
-
-def _resolve_installer_email(user_token: str, user_email: str = "") -> str:
-    """The installing user's UC principal: the forwarded email, else the token's identity."""
-    if user_email:
-        return user_email
-    host = os.getenv("DATABRICKS_HOST", "")
-    if not user_token or not host:
-        return ""
-    try:
-        from databricks.sdk import WorkspaceClient as _WC
-        return _WC(host=host, token=user_token, auth_type="pat").current_user.me().user_name or ""
-    except Exception as e:
-        logger.warning(f"Could not resolve the installing user: {_clean_sdk_error(str(e))}")
-        return ""
-
-
-def _grant_user_catalog_visibility(
-    catalog: str, schema: str | None, user_token: str, user_email: str = ""
-) -> dict:
-    """Grant the installing user USE + MANAGE on the app catalog (and schema).
-
-    The SP creates the catalog/schema/tables, so it owns them and nobody else can
-    see them until it grants access. Grants:
-      - USE CATALOG, USE SCHEMA, MANAGE ON CATALOG (browse every app schema, manage grants)
-      - USE SCHEMA, SELECT, MANAGE ON SCHEMA (read the tables, manage their grants)
-
-    Uses SQL GRANT via the warehouse as the SP — NOT the UC REST API — because SP
-    M2M tokens in Databricks Apps lack the unity-catalog OAuth scope required for
-    direct UC API calls. Each grant runs on its own so one refusal doesn't skip the
-    rest. Returns {"ok", "grantee", "applied", "failed", "manual_sql"}; manual_sql is
-    what a catalog owner can run when a grant didn't land.
-    """
-    grantee = _resolve_installer_email(user_token, user_email)
-    if not grantee or "`" in grantee:  # quoted with backticks below
-        return {"ok": False, "grantee": "", "applied": [], "failed": [],
-                "error": "Could not identify the signed-in user to grant catalog access to.",
-                "manual_sql": ""}
-    stmts = [
-        f"GRANT USE CATALOG ON CATALOG `{catalog}` TO `{grantee}`",
-        f"GRANT USE SCHEMA ON CATALOG `{catalog}` TO `{grantee}`",
-        f"GRANT MANAGE ON CATALOG `{catalog}` TO `{grantee}`",
-    ]
-    if schema:
-        stmts += [
-            f"GRANT USE SCHEMA ON SCHEMA `{catalog}`.`{schema}` TO `{grantee}`",
-            f"GRANT SELECT ON SCHEMA `{catalog}`.`{schema}` TO `{grantee}`",
-            f"GRANT MANAGE ON SCHEMA `{catalog}`.`{schema}` TO `{grantee}`",
-        ]
-    from backend.db import _user_token as _exec_tok
-    from backend.db import execute_query as _exec
-    applied: list[str] = []
-    failed: list[dict] = []
-    ctx = _exec_tok.set("")  # clear user token → SP M2M auth (has sql scope + owns objects)
-    try:
-        for stmt in stmts:
-            try:
-                _exec(stmt, no_cache=True)
-                applied.append(stmt)
-            except Exception as e:
-                msg = _clean_sdk_error(str(e))
-                if "already" in msg.lower():
-                    applied.append(stmt)
-                else:
-                    failed.append({"sql": stmt, "error": msg})
-    finally:
-        _exec_tok.reset(ctx)
-    if failed:
-        logger.warning(
-            f"Catalog access for {grantee} on `{catalog}`: {len(applied)} granted, "
-            f"{len(failed)} failed — first error: {failed[0]['error']}"
-        )
-    else:
-        logger.info(f"Granted {grantee} USE + MANAGE on `{catalog}`" + (f".`{schema}`" if schema else ""))
+    error = await asyncio.to_thread(_ensure)
+    if not error:
+        return {"ok": True, "catalog": catalog, "message": f"Catalog `{catalog}` is ready."}
     return {
-        "ok": not failed,
-        "grantee": grantee,
-        "applied": applied,
-        "failed": failed,
-        "manual_sql": ";\n".join(f["sql"] for f in failed) + (";" if failed else ""),
+        "catalog": catalog,
+        **_storage_manual_error(
+            catalog, schema, error,
+            f"If this catalog does not exist, ask someone with CREATE CATALOG to create `{catalog}`. "
+            "Ask the catalog owner, a metastore admin, or a principal with MANAGE on the catalog "
+            "to run the catalog grants, then retry.",
+        ),
     }
 
 
-@router.post("/ensure-catalog", dependencies=[Depends(require_admin)])
-async def ensure_catalog(request: Request) -> dict[str, Any]:
-    """Create the target catalog if it doesn't already exist, then grant SP access.
-
-    Flow:
-    1. Try w.catalogs.create() as SP (SP becomes owner — can self-grant everything).
-    2. If catalog already existed (owned by user), grant SP USE CATALOG + CREATE SCHEMA
-       via SQL GRANT using the user's forwarded token (avoids unity-catalog scope issue).
-    3. Verify SP can now access the catalog. If still blocked, return clear SQL to run.
-    """
-    import asyncio as _pf_asyncio
-
-    await _pf_asyncio.to_thread(_preflight_or_412, request, "ensure-catalog")
-    import asyncio as _asyncio
-
-    catalog, _ = get_catalog_schema()
-    user_token = request.headers.get("x-forwarded-access-token", "")
-    grant_to = await _admin_installer_email(request)
-    sp_id = os.getenv("DATABRICKS_CLIENT_ID", "")
-
-    if not catalog:
-        raise HTTPException(status_code=400, detail="No catalog configured.")
-
-    def _grant_sp_via_user_token() -> bool:
-        """Grant SP USE CATALOG + CREATE SCHEMA using the calling user's SQL credentials.
-
-        Uses SQL GRANT via the warehouse (NOT the UC REST API) — forwarded user
-        tokens and SP M2M tokens in Databricks Apps lack the unity-catalog OAuth
-        scope required for direct UC API calls, but they have the sql scope needed
-        for warehouse-based GRANT statements.
-
-        Best-effort — returns True on success, False on any failure.
-        """
-        if not user_token or not sp_id:
-            return False
-        try:
-            from backend.db import _user_token as _exec_tok
-            from backend.db import execute_query as _exec
-            # Run the GRANT as the calling user (catalog owner). The user token is
-            # set directly in the ContextVar so get_connection() uses it for auth.
-            ctx = _exec_tok.set(user_token)
-            try:
-                _exec(f"GRANT USE CATALOG ON CATALOG `{catalog}` TO `{sp_id}`", no_cache=True)
-                _exec(f"GRANT CREATE SCHEMA ON CATALOG `{catalog}` TO `{sp_id}`", no_cache=True)
-            finally:
-                _exec_tok.reset(ctx)
-            logger.info(f"Granted SP USE CATALOG + CREATE SCHEMA on `{catalog}` via user SQL GRANT")
-            return True
-        except Exception as e:
-            logger.warning(f"User token SQL grant on `{catalog}` failed: {_clean_sdk_error(str(e))}")
-            return False
-
-    def _try_grant_create_catalog_via_user_token() -> bool:
-        """Attempt GRANT CREATE CATALOG ON METASTORE using the calling user's token.
-
-        Succeeds silently if the user is a metastore admin, allowing the subsequent
-        w.catalogs.create() to succeed without any manual intervention.
-        Best-effort — returns True on success, False if the user lacks metastore admin.
-        """
-        if not user_token or not sp_id:
-            return False
-        try:
-            from backend.db import _user_token as _exec_tok
-            from backend.db import execute_query as _exec
-            ctx = _exec_tok.set(user_token)
-            try:
-                _exec(f"GRANT CREATE CATALOG ON METASTORE TO `{sp_id}`", no_cache=True)
-            finally:
-                _exec_tok.reset(ctx)
-            logger.info(f"Granted CREATE CATALOG ON METASTORE to SP `{sp_id}` via user token")
-            return True
-        except Exception as e:
-            logger.debug(f"CREATE CATALOG grant via user token failed (not metastore admin?): {_clean_sdk_error(str(e))}")
-            return False
-
-    def _create():
-        w = get_workspace_client()  # SP M2M — has unity-catalog scope
-
-        # Step 1: Check whether the catalog already exists before attempting creation.
-        # The SP may lack USE CATALOG on a pre-existing catalog, causing create() to
-        # return a permission error rather than "already exists" — so we probe first.
-        already_existed = False
-        try:
-            w.catalogs.get(catalog)
-            logger.info(f"Catalog `{catalog}` already exists (SP can see it)")
-            already_existed = True
-        except Exception as e:
-            msg_lower = _clean_sdk_error(str(e)).lower()
-            if any(kw in msg_lower for kw in ("not found", "does not exist", "no such")):
-                pass  # Catalog truly doesn't exist — proceed to create
-            else:
-                # SP can't see the catalog (likely exists but SP lacks USE CATALOG).
-                # Try granting USE CATALOG via user token, then re-probe.
-                logger.debug(f"catalogs.get(`{catalog}`) failed — catalog may exist but SP lacks access: {msg_lower}")
-                _grant_sp_via_user_token()
-                try:
-                    w.catalogs.get(catalog)
-                    logger.info(f"Catalog `{catalog}` exists — accessible after user-token grant")
-                    already_existed = True
-                except Exception:
-                    pass  # Still not visible — will try create below
-
-        if not already_existed:
-            # Step 2: Catalog doesn't exist. Try to grant CREATE CATALOG via user token
-            # first (silent success if user is metastore admin), then create as SP.
-            _try_grant_create_catalog_via_user_token()
-            try:
-                w.catalogs.create(name=catalog)
-                logger.info(f"Catalog `{catalog}` created via SDK as SP")
-            except Exception as e:
-                msg = _clean_sdk_error(str(e))
-                lower = msg.lower()
-                if any(kw in lower for kw in ("already exists", "already_exists", "already exist")):
-                    logger.info(f"Catalog `{catalog}` created concurrently — treating as existing")
-                    already_existed = True
-                elif any(kw in lower for kw in ("permission", "privilege", "forbidden",
-                                                 "unauthorized", "insufficient", "does not have")):
-                    return {
-                        "ok": False, "catalog": catalog,
-                        "message": (
-                            f"Service principal lacks CREATE CATALOG. "
-                            f"Run in Databricks SQL then retry: "
-                            f"GRANT CREATE CATALOG ON METASTORE TO `{sp_id}`"
-                        ),
-                    }
-                else:
-                    logger.warning(f"ensure-catalog create failed for `{catalog}`: {msg}")
-                    return {"ok": False, "catalog": catalog, "message": f"Could not create catalog: {msg}"}
-
-        # Step 3: If catalog pre-existed (or was just created by someone else), grant
-        # SP access via the user's token so SP can verify and create schemas.
-        if already_existed:
-            _grant_sp_via_user_token()
-
-        # Step 4: Verify SP can now access the catalog.
-        try:
-            w.catalogs.get(catalog)
-            logger.info(f"Catalog `{catalog}` verified accessible to SP")
-            if grant_to is not None:
-                _grant_user_catalog_visibility(catalog, None, user_token, grant_to)
-            return {"ok": True, "catalog": catalog, "message": f"Catalog `{catalog}` is ready."}
-        except Exception as e:
-            msg = _clean_sdk_error(str(e))
-            lower = msg.lower()
-            if any(kw in lower for kw in ("permission", "privilege", "does not have",
-                                          "use catalog", "access", "forbidden", "unauthorized")):
-                # Still blocked — user token grant likely failed (scope restriction).
-                # Show the manual SQL so the user can unblock themselves.
-                return {
-                    "ok": False, "catalog": catalog,
-                    "message": (
-                        f"Catalog `{catalog}` exists but the service principal still needs access. "
-                        f"Run in Databricks SQL then retry: "
-                        f"GRANT USE CATALOG ON CATALOG `{catalog}` TO `{sp_id}`; "
-                        f"GRANT CREATE SCHEMA ON CATALOG `{catalog}` TO `{sp_id}`"
-                    ),
-                }
-            logger.warning(f"ensure-catalog verify failed for `{catalog}`: {msg}")
-            return {"ok": False, "catalog": catalog, "message": f"Catalog `{catalog}` not found: {msg}"}
-
-    loop = _asyncio.get_running_loop()
-    return await loop.run_in_executor(None, _create)
-
-
 @router.post("/ensure-schema", dependencies=[Depends(require_admin)])
-async def ensure_schema(request: Request) -> dict[str, Any]:
-    """Create the target schema if it doesn't already exist.
+async def ensure_schema() -> dict[str, Any]:
+    """Use the app SP's existing USE CATALOG/CREATE SCHEMA privileges or report manual grants."""
+    catalog, schema = _configured_storage()
+    full_name = f"{catalog}.{schema}"
 
-    Runs as the SP via UC SDK. The SP owns the catalog after ensure-catalog
-    creates it, so CREATE SCHEMA succeeds without any extra privilege grant.
-    """
-    import asyncio as _asyncio
+    def _ensure():
+        w = get_workspace_client()
+        return _ensure_sp_storage(
+            full_name, w.schemas.get, lambda: w.schemas.create(name=schema, catalog_name=catalog),
+        )
+
+    error = await asyncio.to_thread(_ensure)
+    if not error:
+        return {"ok": True, "schema": full_name, "message": f"Schema `{full_name}` is ready."}
+    return {
+        "schema": full_name,
+        **_storage_manual_error(
+            catalog, schema, error,
+            f"If this schema does not exist, ask an authorized operator to create `{full_name}`. "
+            "Ask the authorized catalog and schema grantors to run the SQL for this storage, then retry.",
+            include_schema=True,
+        ),
+    }
+
+
+def _configured_storage() -> tuple[str, str]:
+    from backend.db import StorageConfigurationError, validate_app_storage_target
 
     catalog, schema = get_catalog_schema()
-    user_token = request.headers.get("x-forwarded-access-token", "")
-    grant_to = await _admin_installer_email(request)
+    try:
+        validate_app_storage_target(catalog, schema)
+    except StorageConfigurationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return catalog, schema
 
-    if not catalog or not schema:
-        raise HTTPException(status_code=400, detail="No catalog/schema configured.")
 
-    def _create():
-        w = get_workspace_client()  # SP M2M — has unity-catalog scope
-        try:
-            w.schemas.create(name=schema, catalog_name=catalog)
-            logger.info(f"Schema `{catalog}`.`{schema}` created via SDK as SP")
-        except Exception as e:
-            msg = _clean_sdk_error(str(e))
-            lower = msg.lower()
-            if any(kw in lower for kw in ("already exists", "already_exists", "already exist")):
-                logger.info(f"Schema `{catalog}`.`{schema}` already exists — ok")
-            else:
-                logger.warning(f"ensure-schema SDK create failed: {msg}")
-                return {"ok": False, "schema": f"{catalog}.{schema}", "message": f"Could not create schema: {msg}"}
+def _ensure_sp_storage(name, get, create) -> str:
+    """Return an error unless the app can create or find its pregranted resource."""
+    try:
+        get(name)
+        return ""
+    except Exception as exc:
+        message = _clean_sdk_error(str(exc)) or type(exc).__name__
+        if not _uc_not_found(message.lower()) or _uc_permission_denied(message.lower()):
+            return message
+    try:
+        create()
+        return ""
+    except Exception as exc:
+        message = _clean_sdk_error(str(exc)) or type(exc).__name__
+        if not any(s in message.lower() for s in ("already exists", "already_exists")):
+            return message
+    # A concurrent creator may own the object. Don't report ready until readable.
+    try:
+        get(name)
+        return ""
+    except Exception as exc:
+        return _clean_sdk_error(str(exc)) or type(exc).__name__
 
-        # Verify via SDK get(). Permission errors mean schema exists, SP just lacks
-        # USE SCHEMA yet — same as catalog, grants run later.
-        try:
-            w.schemas.get(f"{catalog}.{schema}")
-            logger.info(f"Schema `{catalog}`.`{schema}` verified")
-            if grant_to is not None:
-                _grant_user_catalog_visibility(catalog, schema, user_token, grant_to)
-            return {"ok": True, "schema": f"{catalog}.{schema}",
-                    "message": f"Schema `{catalog}.{schema}` is ready."}
-        except Exception as e:
-            msg = _clean_sdk_error(str(e))
-            lower = msg.lower()
-            if any(kw in lower for kw in ("permission", "privilege", "forbidden", "unauthorized",
-                                          "does not have", "access", "insufficient")):
-                logger.info(f"Schema `{catalog}`.`{schema}` exists (SP lacks USE SCHEMA, grants pending)")
-                if grant_to is not None:
-                    _grant_user_catalog_visibility(catalog, schema, user_token, grant_to)
-                return {"ok": True, "schema": f"{catalog}.{schema}",
-                        "message": f"Schema `{catalog}.{schema}` is ready."}
-            logger.warning(f"ensure-schema verify failed: {msg}")
-            return {"ok": False, "schema": f"{catalog}.{schema}", "message": f"Schema not found: {msg}"}
 
-    loop = _asyncio.get_running_loop()
-    return await loop.run_in_executor(None, _create)
+def _storage_manual_error(
+    catalog: str, schema: str, error: str, instructions: str, *, include_schema: bool = False,
+) -> dict[str, Any]:
+    message = f"The app service principal could not prepare storage: {error}. {instructions}"
+    if not (sp_id := os.getenv("DATABRICKS_CLIENT_ID", "")):
+        return {"ok": False, "message": message}
+    catalog_stmts, schema_stmts = _storage_grants(catalog, schema, sp_id)
+    sql = _manual_grants_sql(catalog_stmts + (schema_stmts if include_schema else []))
+    return {"ok": False, "message": f"{message}\n{sql}", "grants_sql": sql}
 
 
 # ============================================================================
@@ -1943,88 +1419,46 @@ async def ensure_schema(request: Request) -> dict[str, Any]:
 
 
 @router.post("/grant-catalog-access", dependencies=[Depends(require_admin)])
-async def grant_catalog_access(request: Request) -> dict[str, Any]:
-    """Attempt to grant the current user CREATE SCHEMA on the target catalog.
+async def grant_catalog_access(request: Request, scope: Literal["catalog", "schema"] = "catalog"):
+    """Apply narrowly scoped app SP grants using only a verified grantor's SQL credentials."""
+    from fastapi.responses import JSONResponse
 
-    Called from the setup wizard when table creation fails with a permission
-    error. Uses the user's OAuth token — only succeeds if they are a metastore
-    admin or catalog owner. Returns ok=True/False with a message so the frontend
-    can either show success and let them retry, or confirm they need an admin.
-    """
-    import asyncio as _pf_asyncio
+    from backend.role_preflight import caller_roles, evaluate
 
-    await _pf_asyncio.to_thread(_preflight_or_412, request, "grant-catalog-access")
-    import asyncio as _asyncio
-
-    catalog, _ = get_catalog_schema()
-    user_email = _request_email(request)
-
-    try:
-        from databricks.sdk.service.catalog import SecurableType
-
-        from backend.db import get_user_workspace_client
-
-        loop = _asyncio.get_running_loop()
-
-        def _do_grants():
-            w = get_user_workspace_client()
-            if not user_email:
-                me = w.current_user.me()
-                principal = me.user_name or ""
-            else:
-                principal = user_email
-
-            errors = []
-            for privilege, securable_type, full_name in [
-                ("USE CATALOG",   SecurableType.CATALOG, catalog),
-                ("CREATE SCHEMA", SecurableType.CATALOG, catalog),
-            ]:
-                try:
-                    # Use raw REST API — w.grants.update() raises "unable to parse
-                    # response" on success because the SDK fails to deserialize the
-                    # minimal PATCH response body (same bug as SP grants).
-                    w.api_client.do(
-                        "PATCH",
-                        f"/api/2.1/unity-catalog/permissions/{securable_type.value}/{full_name}",
-                        body={"changes": [{"principal": principal, "add": [privilege]}]},
-                    )
-                except Exception as e:
-                    err = str(e).lower()
-                    if "already" not in err:
-                        errors.append(f"{privilege}: {e}")
-
-            return principal, errors
-
-        principal, errors = await loop.run_in_executor(None, _do_grants)
-
-        if errors:
-            return {
-                "ok": False,
-                "message": f"Could not apply all grants — you may not have metastore admin rights. "
-                           f"Errors: {'; '.join(errors)}",
-                "sql": (
-                    f"GRANT USE CATALOG ON CATALOG `{catalog}` TO `{principal}`;\n"
-                    f"GRANT CREATE SCHEMA ON CATALOG `{catalog}` TO `{principal}`;"
-                ),
-            }
-
-        return {
-            "ok": True,
-            "message": f"Granted USE CATALOG and CREATE SCHEMA on `{catalog}` to `{principal}`. "
-                       f"Click Create Tables to continue.",
-        }
-
-    except Exception as e:
-        catalog, _ = get_catalog_schema()
-        user = user_email or "your-user@example.com"
-        return {
-            "ok": False,
-            "message": f"Grant attempt failed: {e}",
-            "sql": (
-                f"GRANT USE CATALOG ON CATALOG `{catalog}` TO `{user}`;\n"
-                f"GRANT CREATE SCHEMA ON CATALOG `{catalog}` TO `{user}`;"
-            ),
-        }
+    catalog, schema = _configured_storage()
+    sp_id = os.getenv("DATABRICKS_CLIENT_ID", "")
+    if not sp_id:
+        raise HTTPException(status_code=412, detail="The app service principal is not configured.")
+    user_token = route_policy.trusted_request_token(request) or ""
+    catalog_stmts, schema_stmts = _storage_grants(catalog, schema, sp_id)
+    roles = await asyncio.to_thread(
+        caller_roles, user_token, catalog, schema if scope == "schema" else "",
+        expected_email=_request_email(request),
+    )
+    action = "grant-schema-access" if scope == "schema" else "grant-catalog-access"
+    stmts = schema_stmts if scope == "schema" else catalog_stmts
+    authority = (
+        "a metastore admin or an authorized catalog or schema manager" if scope == "schema"
+        else "a metastore admin or an authorized catalog manager"
+    )
+    check = evaluate(action, roles)
+    if not check["allowed"]:
+        result = _blocked_grants(check, stmts, authority, token_present=bool(user_token))
+        # Keep a top-level message for the wizard and structured detail for API clients.
+        return JSONResponse(status_code=412, content={
+            **result, "sql": result["grants_sql"],
+            "detail": {
+                "message": result["message"], "action": action,
+                "missing_roles": check["missing"], "unknown_roles": check["unknown"],
+                "required": check["required"], "grants_sql": result["grants_sql"],
+            },
+        })
+    result = await asyncio.to_thread(_apply_caller_grants, user_token, stmts)
+    message = (
+        "Granted access to the app service principal. Retry the setup step."
+        if result["ok"] else f"Ask {authority} to run the remaining SQL in Databricks, then retry."
+    )
+    return {**result, "role_preflight": check, "sql": result["grants_sql"], "message": message}
 
 
 # ============================================================================
@@ -2227,10 +1661,9 @@ def _build_fix_sql(table: str, sp_client_id: str) -> str:
         if parts[0] == "system":
             # System tables are read-only — CREATE TABLE and MODIFY grants fail.
             if table == "system.access.audit":
-                # Requires account-level enablement before metastore admin can grant.
+                # Schema enablement is a separate operation from managing table access.
                 return (
-                    f"-- Step 1: Account admin enables the access schema in Account Console\n"
-                    f"-- (Account Console → System Tables → enable 'access' schema)\n"
+                    f"-- If unavailable, ask an account or metastore admin to check the access system schema.\n"
                     f"--\n"
                     f"-- Step 2: Metastore admin runs:\n"
                     f"GRANT USE CATALOG ON CATALOG {q0} TO `{sp_client_id}`;\n"
@@ -2245,8 +1678,6 @@ def _build_fix_sql(table: str, sp_client_id: str) -> str:
         return (
             f"GRANT USE CATALOG ON CATALOG {q0} TO `{sp_client_id}`;\n"
             f"GRANT USE SCHEMA ON SCHEMA {q0}.{q1} TO `{sp_client_id}`;\n"
-            f"GRANT CREATE TABLE ON SCHEMA {q0}.{q1} TO `{sp_client_id}`;\n"
-            f"GRANT MODIFY ON SCHEMA {q0}.{q1} TO `{sp_client_id}`;\n"
             f"GRANT SELECT ON TABLE {q0}.{q1}.{q2} TO `{sp_client_id}`;"
         )
     q_table = ".".join(_uc_identifier(p) for p in parts)
@@ -2285,9 +1716,8 @@ def _safe_table_check_result(table_name: str, future: _Future) -> tuple[bool, st
         ):
             if table_name == "system.access.audit":
                 clear_msg = (
-                    "Audit log schema not enabled — an account admin must enable "
-                    "System Tables > access schema in the Databricks Account Console, "
-                    "then a metastore admin can run the GRANT below"
+                    "The app cannot see the audit table. If the access system schema is unavailable, "
+                    "ask an account or metastore admin to check it first. A metastore admin can apply the grants below."
                 )
             else:
                 clear_msg = (
@@ -2313,8 +1743,11 @@ def _build_warehouse_item(
     }
     if not wh_result.ok:
         item["error"] = wh_result.message
-        if sp_client_id and warehouse_id:
-            item["fix_sql"] = f"GRANT CAN_USE ON WAREHOUSE `{warehouse_id}` TO `{sp_client_id}`;"
+        if wh_result.status == CheckStatus.PERMISSION_DENIED and sp_client_id and warehouse_id:
+            item["error"] += (
+                f" Ask a warehouse manager to grant Can use to {sp_client_id} "
+                f"in the Permissions tab for warehouse {warehouse_id}."
+            )
     return item
 
 
@@ -2596,9 +2029,7 @@ async def list_schemas(
 async def preflight_catalog_endpoint(request: Request) -> dict:
     """Check the configured catalog exists before table creation.
 
-    Uses SP credentials + SHOW CATALOGS SQL so we avoid the unity-catalog OAuth
-    scope requirement (forwarded user tokens from Databricks Apps don't carry it).
-    Distinguishes "catalog missing" from "SP has no USE privilege" by error text.
+    Uses the app service principal's credentials, never the caller's.
     """
     import asyncio as _asyncio
 
@@ -2622,12 +2053,11 @@ async def preflight_catalog_endpoint(request: Request) -> dict:
                     "status": "catalog_missing",
                     "message": f"Catalog `{catalog}` does not exist. Create it in Unity Catalog before continuing.",
                 }
-            # SP has no USE CATALOG yet — grants haven't landed or weren't applied.
-            # Treat this as OK for preflight; the pre-creation grant in _create_tables_task
-            # will apply USE CATALOG before create_materialized_views runs.
-            if any(kw in msg_lower for kw in ("permission", "privilege", "unauthorized", "forbidden", "403", "insufficient")):
-                return {"ok": True, "status": "ready",
-                        "message": f"Catalog `{catalog}` exists (SP permissions will be applied at build time)."}
+            if _uc_permission_denied(msg_lower):
+                return {"status": "catalog_check_failed", **_storage_manual_error(
+                    catalog, schema, msg,
+                    "Ask an authorized catalog manager to run the SQL in Databricks, then retry.",
+                )}
             return {
                 "ok": False,
                 "status": "catalog_check_failed",
@@ -2816,9 +2246,9 @@ async def save_workspace_filter(request: Request) -> dict:
     import time as _time
     t0 = _time.monotonic()
 
+    from backend import access_audit, workspace_filter
     from backend.routers.user import _get_user_role
     user_email = _request_email(request)
-    logger.info("save-workspace-filter: request from %s", user_email or "(unknown)")
 
     role = await _get_user_role(user_email)
     logger.info("save-workspace-filter: user role=%s (%.1fms)", role, (_time.monotonic() - t0) * 1000)
@@ -2827,6 +2257,12 @@ async def save_workspace_filter(request: Request) -> dict:
 
     body = await request.json()
     from backend.workspace_filter import uses_migrated_workspace_policy, validate_workspace_policy
+
+    try:
+        previous = await asyncio.to_thread(workspace_filter.get_configured_workspace_ids)
+    except (HTTPException, OSError, ValueError, TypeError, AttributeError):
+        # An unreadable prior policy must not prevent an administrator repairing it.
+        previous = None
 
     if uses_migrated_workspace_policy():
         from backend.db import lb_patch_config
@@ -2841,8 +2277,9 @@ async def save_workspace_filter(request: Request) -> dict:
         try:
             await asyncio.to_thread(lb_patch_config, "workspace_filter", policy, policy)
         except Exception as exc:
-            logger.warning("Could not save the migrated workspace scope: %s", exc)
+            logger.warning("Could not save the migrated workspace scope (%s)", type(exc).__name__)
             raise HTTPException(503, "Workspace scope could not be saved to Lakebase.") from exc
+        access_audit.scope_saved(user_email, previous, ids, "lakebase")
         # Scope is included in query/cache keys; it is read back from Lakebase,
         # so a file or a separate write cannot cause contradictory scope.
         return {"saved": ids}
@@ -2858,7 +2295,7 @@ async def save_workspace_filter(request: Request) -> dict:
         with open(settings_path, "w") as f:
             json.dump({"workspace_ids": valid_ids}, f)
         elapsed_ms = (_time.monotonic() - t0) * 1000
-        logger.info("save-workspace-filter: wrote %s in %.1fms — ids=%s", settings_path, elapsed_ms, valid_ids)
+        logger.info("save-workspace-filter: wrote local policy in %.1fms", elapsed_ms)
     except Exception as e:
         elapsed_ms = (_time.monotonic() - t0) * 1000
         logger.error("save-workspace-filter: write failed after %.1fms — path=%s error=%s", elapsed_ms, settings_path, e)
@@ -2867,9 +2304,13 @@ async def save_workspace_filter(request: Request) -> dict:
     # Write to Delta (survives redeploys — restored to file on next startup)
     try:
         await asyncio.to_thread(_write_saved_workspace_ids, valid_ids)
+        storage = "file_and_delta"
         logger.info("save-workspace-filter: persisted to Delta in %.1fms", (_time.monotonic() - t0) * 1000)
     except Exception as e:
-        logger.warning("save-workspace-filter: Delta write failed (non-fatal — file is primary): %s", e)
+        storage = "file_only"
+        logger.warning("save-workspace-filter: Delta write failed (%s)", type(e).__name__)
+
+    access_audit.scope_saved(user_email, previous, valid_ids, storage)
 
     # Cache keys carry the pool (workspace_filter.pool_cache_tag), so other workers
     # stop serving the old scope on their own; this drops this worker's entries and

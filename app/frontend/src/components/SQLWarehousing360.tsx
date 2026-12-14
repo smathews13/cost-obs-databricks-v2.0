@@ -25,6 +25,7 @@ import { C } from "@/theme";
 import { PageHero, InfoPanel, SourceCapabilityNotice } from "@/components/brand";
 
 interface SQLWarehousing360Props {
+  canDrillIntoUsers?: boolean;
   sqlBreakdownData: GranularBreakdownResponse | undefined;
   queryData: DBSQLDashboardBundle | undefined;
   isLoading: boolean;
@@ -145,7 +146,7 @@ interface SourceQuery {
   source_url: string | null;
 }
 
-export function SQLWarehousing360({ queryData, isLoading, topQueriesData, topQueriesLoading, host, startDate, endDate, workspaceIds, workspaceNameMap }: SQLWarehousing360Props) {
+export function SQLWarehousing360({ queryData, isLoading, topQueriesData, topQueriesLoading, host, startDate, endDate, workspaceIds, workspaceNameMap, canDrillIntoUsers = false }: SQLWarehousing360Props) {
   const spNameMap = useSpNameMap();
   const [sortField, setSortField] = useState<SortField>("cost");
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
@@ -296,7 +297,7 @@ export function SQLWarehousing360({ queryData, isLoading, topQueriesData, topQue
       if (workspaceIds?.length) params.set("workspace_ids", workspaceIds.join(","));
       return fetch(`/api/dbsql/queries-by-user?${params}`).then(r => r.json());
     },
-    enabled: !!selectedUser,
+    enabled: canDrillIntoUsers && !!selectedUser,
     staleTime: 5 * 60 * 1000,
   });
 
@@ -695,7 +696,7 @@ export function SQLWarehousing360({ queryData, isLoading, topQueriesData, topQue
             <div className="rounded-lg bg-white p-6 border " style={{ borderColor: C.hairline }}>
               <div className="mb-4 flex items-center justify-between">
                 <h3 className="text-lg font-semibold text-gray-900">Top Users by Query Spend</h3>
-                <span className="text-xs font-medium" style={{ color: C.lava }}>Click a bar to drill down ↓</span>
+                {canDrillIntoUsers && <span className="text-xs font-medium" style={{ color: C.lava }}>Click a bar to drill down ↓</span>}
               </div>
               {userBarData.length > 0 ? (
                 <ResponsiveContainer width="100%" height={300}>
@@ -703,7 +704,7 @@ export function SQLWarehousing360({ queryData, isLoading, topQueriesData, topQue
                     data={userBarData}
                     layout="vertical"
                     margin={{ left: 0, right: 70 }}
-                    style={{ cursor: "pointer" }}
+                    style={canDrillIntoUsers ? { cursor: "pointer" } : undefined}
                   >
                     <XAxis type="number" tickFormatter={USER_BAR_TICK_FMT} stroke={C.muted} fontSize={12} tickMargin={8} />
                     <YAxis
@@ -722,10 +723,10 @@ export function SQLWarehousing360({ queryData, isLoading, topQueriesData, topQue
                       dataKey="total_spend"
                       radius={[0, 4, 4, 0]}
                       isAnimationActive={false}
-                      onClick={(_entry, idx) => {
+                      onClick={canDrillIntoUsers ? (_entry, idx) => {
                         const row = userBarData[idx];
                         if (row) setSelectedUser({ raw: row.rawUser, display: row.user });
-                      }}
+                      } : undefined}
                     >
                       {userBarData.map((_entry, idx) => (
                         <Cell key={idx} fill={COLORS[idx % COLORS.length]} />

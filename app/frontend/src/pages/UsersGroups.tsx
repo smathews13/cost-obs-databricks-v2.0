@@ -235,13 +235,14 @@ interface Props {
   endDate: string;
   dateRange: DateRange;
   anonymizeUsers?: boolean;
+  canDrillIntoUsers?: boolean;
   workspaceIds?: string[];
   workspaceNameMap?: Record<string, string>;
 }
 
 const PAGE_SIZE = 10;
 
-export default function UsersGroups({ startDate, endDate, dateRange, anonymizeUsers = false, workspaceIds, workspaceNameMap }: Props) {
+export default function UsersGroups({ startDate, endDate, dateRange, anonymizeUsers = false, canDrillIntoUsers = false, workspaceIds, workspaceNameMap }: Props) {
   const spNameMap = useSpNameMap();
   const [selectedUser, setSelectedUser] = useState<UserSpend | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -455,18 +456,18 @@ export default function UsersGroups({ startDate, endDate, dateRange, anonymizeUs
         <div className="rounded-lg bg-white p-6 border " style={{ borderColor: C.hairline }}>
           <div className="mb-4 flex items-center justify-between">
             <h3 className="text-lg font-medium text-gray-900">Top Users by Spend</h3>
-            <span className="text-xs font-medium" style={{ color: C.lava }}>Click a bar to drill down ↓</span>
+            {canDrillIntoUsers && <span className="text-xs font-medium" style={{ color: C.lava }}>Click a bar to drill down ↓</span>}
           </div>
           <ResponsiveContainer width="100%" height={320}>
             <BarChart data={barData} layout="vertical" margin={{ left: 8, right: 24, top: 0, bottom: 0 }}>
               <XAxis type="number" tickFormatter={v => fmt(v)} stroke={C.muted} fontSize={12} tickMargin={8} />
               <YAxis type="category" dataKey="user" width={140} stroke={C.muted} fontSize={12} tickMargin={8} interval={0} />
               <Tooltip formatter={(v: number | undefined) => fmt(v ?? 0)} />
-              <Bar dataKey="spend" radius={[0, 4, 4, 0]} isAnimationActive={false} onClick={(d: unknown) => {
+              <Bar dataKey="spend" radius={[0, 4, 4, 0]} isAnimationActive={false} onClick={canDrillIntoUsers ? (d: unknown) => {
                 const rawEmail = (d as { rawEmail?: string }).rawEmail;
                 const u = topUsers.find(u => u.user_email === rawEmail);
                 if (u) setSelectedUser(u);
-              }} style={{ cursor: "pointer" }}>
+              } : undefined} style={canDrillIntoUsers ? { cursor: "pointer" } : undefined}>
                 {barData.map((_, i) => (
                   <Cell key={i} fill={COLORS[i % COLORS.length]} />
                 ))}
@@ -662,9 +663,9 @@ export default function UsersGroups({ startDate, endDate, dateRange, anonymizeUs
                       <span className="rounded-full px-2 py-0.5 text-xs font-medium bg-gray-100 text-gray-600">{u.primary_product}</span>
                     </td>
                     <td className="px-4 py-3">
-                      <button onClick={() => setSelectedUser(u)} className="text-xs text-gray-500 hover:text-gray-700 underline">
+                      {canDrillIntoUsers && <button onClick={() => setSelectedUser(u)} className="text-xs text-gray-500 hover:text-gray-700 underline">
                         Details
-                      </button>
+                      </button>}
                     </td>
                   </tr>
                 );

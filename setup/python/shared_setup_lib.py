@@ -25,6 +25,7 @@ from typing import Generator
 
 import psycopg
 from databricks.sdk import WorkspaceClient
+from psycopg import sql as pg_sql
 
 # ---------------------------------------------------------------------------
 # Connection helpers
@@ -320,13 +321,16 @@ def build_gold(*, _create_mvs=None, _sync_all=None) -> None:
     force_full = mode == "fresh"
 
     with pg_conn() as conn:
-        if _is_step_done(conn, "build_gold"):
-            try:
-                _verify_lakebase_has_gold()
-                print("[build_gold] Already complete — skipping.")
-                return
-            except RuntimeError as exc:
-                print(f"[build_gold] Marker present but gold copy is missing ({exc}) — re-running.")
+        already_built = _is_step_done(conn, "build_gold")
+    if already_built:
+        try:
+            _verify_lakebase_has_gold()
+        except (RuntimeError, psycopg.errors.UndefinedTable) as exc:
+            print(f"[build_gold] Marker present but gold copy is missing ({exc}) — re-running.")
+        else:
+            _grant_built_gold_to_app(catalog, schema)
+            print("[build_gold] Already complete — refreshed object grants without rebuilding.")
+            return
 
     print(
         f"[build_gold] mode={mode} catalog={catalog} schema={schema} "
@@ -372,6 +376,7 @@ def build_gold(*, _create_mvs=None, _sync_all=None) -> None:
     else:
         print(f"[build_gold] lakebase_sync: {sync_summary}")
     _require_successful_lakebase_sync(sync_summary)
+    _grant_built_gold_to_app(catalog, schema)
 
     with pg_conn() as conn:
         _mark_step_done(conn, "build_gold", {
@@ -393,17 +398,20 @@ def _get_app_sp_identities() -> tuple[str, str]:
     USAGE/CREATE = false on the working schema.
     """
     w = _get_workspace_client()
-    client_id = os.environ.get("DATABRICKS_CLIENT_ID", "").strip()
-    if not client_id:
-        app_name = os.environ.get("APP_NAME", "").strip()
-        if not app_name:
+    app_name = os.environ.get("APP_NAME", "").strip()
+    if app_name:
+        # A bundle job's ambient OAuth client can be the job runner, not the app
+        # receiving the grants. Prefer the app named by the bundle task.
+        app = w.api_client.do("GET", f"/api/2.0/apps/{app_name}")
+        client_id = (app.get("service_principal_client_id") or "").strip()
+        if not client_id:
+            raise RuntimeError(f"App '{app_name}' has no service_principal_client_id")
+    else:
+        client_id = os.environ.get("DATABRICKS_CLIENT_ID", "").strip()
+        if not client_id:
             raise EnvironmentError(
                 "DATABRICKS_CLIENT_ID not set and APP_NAME not set — cannot derive SP UUID"
             )
-        app = w.api_client.do("GET", f"/api/2.0/apps/{app_name}")
-        client_id = (app.get("service_principal_client_id") or "")
-        if not client_id:
-            raise RuntimeError(f"App '{app_name}' has no service_principal_client_id")
     sps = list(w.service_principals.list(filter=f"applicationId eq {client_id}"))
     if not sps:
         raise RuntimeError(f"Service principal with client_id={client_id} not found in workspace")
@@ -446,26 +454,83 @@ def _warehouse_query(statement: str, *, wait_timeout: str = "30s"):
 
 
 def _grant_app_sp_uc_privileges() -> None:
-    """Grant the app service principal the UC rights the dashboard needs.
+    """Grant namespace access and creation in the dedicated app schema.
 
-    The setup job runs as the installing user, who owns the gold catalog/schema.
-    The app queries as its service principal, so those grants must be issued here.
+    The installer builds the initial tables; the app can also build new tables.
+    SELECT and MODIFY on installer-created objects are granted after the build.
     """
-    catalog = os.environ["COST_OBS_CATALOG"]
-    schema = os.environ["COST_OBS_SCHEMA"]
-    sp_uuid = _get_app_sp_uuid()
-    _warehouse_query(f"CREATE SCHEMA IF NOT EXISTS `{catalog}`.`{schema}`")
+    catalog = _uc_ident(os.environ["COST_OBS_CATALOG"])
+    schema = _uc_ident(os.environ["COST_OBS_SCHEMA"])
+    sp_uuid = _uc_ident(_get_app_sp_uuid())
+    _warehouse_query(f"CREATE SCHEMA IF NOT EXISTS {catalog}.{schema}")
     grants = (
-        f"GRANT USE CATALOG ON CATALOG `{catalog}` TO `{sp_uuid}`",
-        f"GRANT USE SCHEMA ON SCHEMA `{catalog}`.`{schema}` TO `{sp_uuid}`",
-        (
-            f"GRANT SELECT, MODIFY, CREATE TABLE ON SCHEMA `{catalog}`.`{schema}` "
-            f"TO `{sp_uuid}`"
-        ),
+        f"GRANT USE CATALOG ON CATALOG {catalog} TO {sp_uuid}",
+        f"GRANT USE SCHEMA ON SCHEMA {catalog}.{schema} TO {sp_uuid}",
+        f"GRANT CREATE TABLE ON SCHEMA {catalog}.{schema} TO {sp_uuid}",
     )
     for sql in grants:
         _warehouse_query(sql)
         print(f"[bootstrap_lakebase] {sql}")
+
+
+def _uc_ident(name: str) -> str:
+    return "`" + name.replace("`", "``") + "`"
+
+
+def _uc_string(value: str) -> str:
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+# Existing v1 state/fallback tables can predate the setup job. The app can
+# create missing tables itself; never grant a customer-defined table implicitly.
+_UC_LEGACY_TABLES = frozenset({
+    "app_alert_thresholds", "app_cloud_connections", "app_mv_refresh_state",
+    "app_pricing_settings", "app_refresh_log", "app_response_cache",
+    "app_schedule_settings", "app_settings", "app_workspace_filter",
+    "actual_bronze", "actuals_bronze", "actuals_gold", "actuals_silver",
+    "use_cases", "use_case_objects",
+})
+
+
+def _grant_warehouse_gold(catalog: str, schema: str, role: str, tables: set[str]) -> None:
+    """Grant only known app objects that exist, including pre-upgrade objects."""
+    write_tables = tables | _UC_LEGACY_TABLES
+    reads = {"dbsql_cost_per_query_prpr"} | {f"{t}__unified" for t in tables}
+    allowed = write_tables | reads
+    names = ", ".join(_uc_string(t) for t in sorted(allowed))
+    rows = _warehouse_query(
+        "SELECT table_name, table_type, table_owner FROM system.information_schema.tables "
+        f"WHERE table_catalog = {_uc_string(catalog)} AND table_schema = {_uc_string(schema)} "
+        f"AND table_name IN ({names})"
+    )
+    for name, kind, owner in rows:
+        if name not in allowed or owner == role:
+            continue
+        # A legacy table name may refer to a view. Never request MODIFY on a view
+        # or on a shared/foreign object.
+        access = "SELECT"
+        if name in write_tables and kind in ("MANAGED", "EXTERNAL", "MANAGED_SHALLOW_CLONE"):
+            access += ", MODIFY"
+        target = ".".join(map(_uc_ident, (catalog, schema, name)))
+        object_type = "VIEW" if kind == "VIEW" else "TABLE"
+        _warehouse_query(f"GRANT {access} ON {object_type} {target} TO {_uc_ident(role)}")
+
+
+def _grant_built_gold_to_app(catalog: str, schema: str) -> None:
+    """Bridge the installer/app ownership split without schema-wide DML."""
+    _ensure_app_on_sys_path()
+    from backend.lakebase_sync import _SYNC_EXCLUDE, _SYNC_STATE_TABLE
+    from backend.materialized_views import _TABLE_REFRESH_CONFIG, CORE_GOLD_CREATE, EXTRA_CREATE
+
+    oauth_role, scim_id = _get_app_sp_identities()
+    _grant_warehouse_gold(catalog, schema, oauth_role, set(CORE_GOLD_CREATE) | set(EXTRA_CREATE))
+    with pg_conn() as conn:
+        _grant_pg_objects_to_roles(
+            conn,
+            _pg_gold_schema(),
+            (set(_TABLE_REFRESH_CONFIG) - _SYNC_EXCLUDE) | {_SYNC_STATE_TABLE},
+            list(dict.fromkeys([oauth_role, scim_id])),
+        )
 
 
 def _require_successful_lakebase_sync(summary: object) -> None:
@@ -514,33 +579,69 @@ def _grant_setup_state_to_role(conn: psycopg.Connection, role: str) -> None:
     """Let the app read setup markers (deployment path, setup version) and
     record its own setup_complete. setup_state lives in public, outside the
     schemas granted above."""
-    _ensure_setup_state(conn)
     with conn.cursor() as cur:
-        cur.execute(f'GRANT USAGE ON SCHEMA public TO "{role}"')
-        cur.execute(f'GRANT SELECT, INSERT, UPDATE ON public.setup_state TO "{role}"')
+        target = pg_sql.Identifier(role)
+        cur.execute(pg_sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(target))
+        cur.execute(pg_sql.SQL("GRANT SELECT, INSERT, UPDATE ON public.setup_state TO {}").format(target))
 
 
-def _grant_pg_schema_to_role(
-    conn: psycopg.Connection, schema_name: str, role: str, current_role: str
+def _grant_pg_schema_to_role(conn: psycopg.Connection, schema_name: str, role: str) -> None:
+    """Let the app resolve and create objects in its dedicated schema."""
+    with conn.cursor() as cur:
+        cur.execute(pg_sql.SQL("GRANT USAGE, CREATE ON SCHEMA {} TO {}").format(
+            pg_sql.Identifier(schema_name), pg_sql.Identifier(role),
+        ))
+
+
+_PG_STATE_TABLES = frozenset({
+    "setup_state", "app_config", "build_progress", "alerts", "alert_events",
+    "user_permissions", "tagging_rules", "workspace_cache", "cloud_connections", "response_cache",
+})
+
+
+def _grant_pg_objects_to_roles(
+    conn: psycopg.Connection, schema: str, tables: set[str] | frozenset[str], roles: list[str]
 ) -> None:
-    """Give the app identity access to a Postgres schema the installer owns."""
-    quoted = f'"{schema_name}"'
+    """Grant managed tables and only sequences owned by their columns."""
     with conn.cursor() as cur:
-        cur.execute(f'GRANT USAGE, CREATE ON SCHEMA {quoted} TO "{role}"')
         cur.execute(
-            f'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {quoted} TO "{role}"'
+            """
+            WITH app_tables AS (
+                SELECT c.oid, c.relname, c.relowner
+                FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = %s AND c.relname::text = ANY(%s)
+                  AND c.relkind IN ('r', 'p')
+            )
+            SELECT 'table', relname, pg_catalog.pg_get_userbyid(relowner) FROM app_tables
+            UNION ALL
+            SELECT 'sequence', s.relname, pg_catalog.pg_get_userbyid(s.relowner)
+            FROM app_tables t
+            JOIN pg_catalog.pg_depend d ON d.refobjid = t.oid AND d.refobjsubid > 0
+                AND d.classid = 'pg_catalog.pg_class'::regclass
+                AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.deptype IN ('a', 'i')
+            JOIN pg_catalog.pg_class s ON s.oid = d.objid AND s.relkind = 'S'
+            JOIN pg_catalog.pg_namespace n ON n.oid = s.relnamespace AND n.nspname = %s
+            ORDER BY 1, 2
+            """,
+            (schema, sorted(tables), schema),
         )
-        cur.execute(
-            f'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {quoted} TO "{role}"'
-        )
-        cur.execute(
-            f'ALTER DEFAULT PRIVILEGES FOR ROLE "{current_role}" IN SCHEMA {quoted} '
-            f'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO "{role}"'
-        )
-        cur.execute(
-            f'ALTER DEFAULT PRIVILEGES FOR ROLE "{current_role}" IN SCHEMA {quoted} '
-            f'GRANT USAGE, SELECT ON SEQUENCES TO "{role}"'
-        )
+        for kind, name, owner in cur.fetchall():
+            grantees = [pg_sql.Identifier(role) for role in roles if role != owner]
+            if not grantees:
+                continue
+            grant = (
+                "GRANT USAGE ON SEQUENCE {} TO {}"
+                if kind == "sequence"
+                else "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {} TO {}"
+            )
+            cur.execute(pg_sql.SQL(grant).format(
+                pg_sql.Identifier(schema, name), pg_sql.SQL(", ").join(grantees),
+            ))
+
+
+def _pg_gold_schema() -> str:
+    return os.environ.get("COST_OBS_PG_GOLD_SCHEMA", "cost_obs_gold")
 
 
 _INITIAL_SCHEMA_SQL = (
@@ -634,7 +735,7 @@ def _ensure_initial_owner(conn: psycopg.Connection) -> str:
 
 
 def bootstrap_lakebase() -> None:
-    """Create schema, OAuth role, grants, ALTER DEFAULT PRIVILEGES, and all tables."""
+    """Create app schemas, roles, and the initial state tables and grants."""
     if not _INITIAL_SCHEMA_SQL.is_file():
         raise FileNotFoundError(
             "The bundle did not upload migrations/lakebase/001_initial_schema.sql. "
@@ -642,6 +743,9 @@ def bootstrap_lakebase() -> None:
         )
     schema = os.environ["COST_OBS_SCHEMA"]
     catalog = os.environ["COST_OBS_CATALOG"]
+    gold_schema = _pg_gold_schema()
+    if any(s.lower() == "public" for s in (schema, gold_schema)):
+        raise ValueError("Use dedicated Lakebase app schemas. Only setup_state belongs in public.")
     _ensure_endpoint_scale_to_zero()
     _grant_app_sp_uc_privileges()
 
@@ -649,7 +753,7 @@ def bootstrap_lakebase() -> None:
         # 1. Create working schema FIRST — the connection string sets search_path
         #    to this schema, so this must succeed before any table DDL runs.
         with conn.cursor() as cur:
-            cur.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+            cur.execute(pg_sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(pg_sql.Identifier(schema)))
         print(f"[bootstrap_lakebase] Schema '{schema}' ready.")
 
         # Role + grants always re-run. A completed setup_state marker used to
@@ -659,9 +763,8 @@ def bootstrap_lakebase() -> None:
         # OAuth login is the client UUID. Also grant the SCIM id in case a
         # workspace maps that way; duplicates are harmless.
         grant_roles = list(dict.fromkeys([oauth_role, scim_id]))
-        gold_schema = os.environ.get("COST_OBS_PG_GOLD_SCHEMA", "cost_obs_gold")
         with conn.cursor() as cur:
-            cur.execute(f'CREATE SCHEMA IF NOT EXISTS "{gold_schema}"')
+            cur.execute(pg_sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(pg_sql.Identifier(gold_schema)))
         with conn.cursor() as cur:
             cur.execute("SELECT current_role")
             current_role_row = cur.fetchone()
@@ -670,7 +773,7 @@ def bootstrap_lakebase() -> None:
             with conn.cursor() as cur:
                 cur.execute("SAVEPOINT create_role")
                 try:
-                    cur.execute(f'CREATE ROLE "{sp_uuid}" LOGIN')
+                    cur.execute(pg_sql.SQL("CREATE ROLE {} LOGIN").format(pg_sql.Identifier(sp_uuid)))
                     print(f"[bootstrap_lakebase] Created OAuth role {sp_uuid}")
                 except Exception as e:
                     if "already exists" in str(e).lower():
@@ -678,20 +781,21 @@ def bootstrap_lakebase() -> None:
                         print(f"[bootstrap_lakebase] OAuth role {sp_uuid} already exists")
                     else:
                         raise
-            _grant_pg_schema_to_role(conn, schema, sp_uuid, current_role)
-            _grant_pg_schema_to_role(conn, gold_schema, sp_uuid, current_role)
-            _grant_setup_state_to_role(conn, sp_uuid)
+                cur.execute("RELEASE SAVEPOINT create_role")
+            _grant_pg_schema_to_role(conn, schema, sp_uuid)
+            _grant_pg_schema_to_role(conn, gold_schema, sp_uuid)
             print(
                 f"[bootstrap_lakebase] Grants applied for {sp_uuid} on "
                 f"schemas {schema} and {gold_schema}"
             )
-        sp_uuid = oauth_role
-
         # 5. Schema migration 001 always runs: every statement is idempotent,
         # and installs bootstrapped by an older release need the tables added
         # since (user_permissions, app_config, ...) before the owner check.
         _ensure_setup_state(conn)
+        for sp_uuid in grant_roles:
+            _grant_setup_state_to_role(conn, sp_uuid)
         _run_migration_file(conn, _INITIAL_SCHEMA_SQL)
+        _grant_pg_objects_to_roles(conn, schema, _PG_STATE_TABLES, grant_roles)
 
         if _is_step_done(conn, "bootstrap_lakebase"):
             owner = _ensure_initial_owner(conn)
@@ -705,7 +809,7 @@ def bootstrap_lakebase() -> None:
         _mark_step_done(conn, "bootstrap_lakebase", {
             "catalog": catalog,
             "schema": schema,
-            "sp_uuid": sp_uuid,
+            "sp_uuid": oauth_role,
             "current_role": current_role,
             "initial_owner": owner,
         })
@@ -1136,32 +1240,50 @@ def setup_usage_policy() -> None:
 
 def _verify_sp_can_read_gold(catalog: str, schema: str) -> None:
     sp_uuid, scim_id = _get_app_sp_identities()
-    grantees = "', '".join(dict.fromkeys([sp_uuid, scim_id]))
+    grantees = ", ".join(map(_uc_string, dict.fromkeys([sp_uuid, scim_id])))
+    catalog_filter = f"catalog_name = {_uc_string(catalog)} AND grantee IN ({grantees})"
+    schema_filter = f"{catalog_filter} AND schema_name = {_uc_string(schema)}"
     catalog_rows = _warehouse_query(
         "SELECT privilege_type FROM system.information_schema.catalog_privileges "
-        f"WHERE catalog_name = '{catalog}' AND grantee IN ('{grantees}')"
+        f"WHERE {catalog_filter}"
     )
     schema_rows = _warehouse_query(
         "SELECT privilege_type FROM system.information_schema.schema_privileges "
-        f"WHERE catalog_name = '{catalog}' AND schema_name = '{schema}' "
-        f"AND grantee IN ('{grantees}')"
+        f"WHERE {schema_filter}"
     )
-    found = {
-        str(row[0]).upper().replace("_", " ").strip()
-        for row in list(catalog_rows) + list(schema_rows)
-        if row
-    }
-    missing = sorted({"USE CATALOG", "USE SCHEMA", "SELECT"} - found)
-    if missing:
+    if "USE CATALOG" not in _uc_privilege_names(catalog_rows):
+        raise RuntimeError(f"App service principal {sp_uuid} is missing USE CATALOG on {catalog}.")
+    if "USE SCHEMA" not in _uc_privilege_names(schema_rows):
+        raise RuntimeError(f"App service principal {sp_uuid} is missing USE SCHEMA on {catalog}.{schema}.")
+
+    gold_filter = (
+        f"table_catalog = {_uc_string(catalog)} AND table_schema = {_uc_string(schema)} "
+        "AND table_name = 'daily_usage_summary'"
+    )
+    table_rows = _warehouse_query(
+        "SELECT privilege_type FROM system.information_schema.table_privileges "
+        f"WHERE {gold_filter} AND grantee IN ({grantees})"
+    )
+    can_read = "SELECT" in _uc_privilege_names(table_rows + schema_rows + catalog_rows)
+    if not can_read:
+        owners = _warehouse_query(
+            "SELECT table_owner FROM system.information_schema.tables "
+            f"WHERE {gold_filter}"
+        )
+        can_read = any(row and row[0] in (sp_uuid, scim_id) for row in owners)
+    if not can_read:
         raise RuntimeError(
-            f"App service principal {sp_uuid} is missing {missing} on "
-            f"{catalog}.{schema}. Setup grants failed or were not applied."
+            f"App service principal {sp_uuid} is missing SELECT on {catalog}.{schema}.daily_usage_summary."
         )
     print(f"[verify] App service principal {sp_uuid} can use {catalog}.{schema}.")
 
 
+def _uc_privilege_names(rows: list) -> set[str]:
+    return {str(row[0]).upper().replace("_", " ").strip() for row in rows if row}
+
+
 def _verify_lakebase_has_gold() -> None:
-    gold_schema = os.environ.get("COST_OBS_PG_GOLD_SCHEMA", "cost_obs_gold")
+    gold_schema = _pg_gold_schema()
     with pg_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(

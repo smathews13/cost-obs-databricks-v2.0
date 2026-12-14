@@ -13,8 +13,9 @@ Principals
 
 Minimum roles
 - ``public``: no identity required.
-- ``viewer``: any signed-in app user (workspace CAN_USE on the app).
-- ``viewer_redacted``: any signed-in app user; infrastructure identifiers in the
+- ``signed_in``: platform-authenticated caller, with no report entitlement.
+- ``viewer``: signed-in caller explicitly listed as a consumer or admin.
+- ``viewer_redacted``: same entitlement; infrastructure identifiers in the
   response (IDs, hosts, service principals, deployers, space inventories) are
   removed for non-admins.
 - ``admin``: app admin (owner or admin in app permissions).
@@ -34,7 +35,7 @@ from functools import lru_cache
 from typing import Any
 
 PRINCIPALS = {"app_sp", "user_oauth", "user_oauth_or_app_sp", "user_identity", "none"}
-ROLES = {"public", "viewer", "viewer_redacted", "admin"}
+ROLES = {"public", "signed_in", "viewer", "viewer_redacted", "admin"}
 KINDS = {"report", "status", "identity", "conversational", "settings", "setup", "diagnostic"}
 
 
@@ -65,7 +66,7 @@ ROUTES: dict[tuple[str, str], RoutePolicy] = {
     ("GET", "/api/apps/dashboard-bundle"): RoutePolicy("app_sp", "viewer", "report"),
     ("GET", "/api/apps/kpi-trend"): RoutePolicy("app_sp", "viewer", "report"),
     ("GET", "/api/apps/summary"): RoutePolicy("app_sp", "viewer", "report"),
-    ("GET", "/api/apps/thumbnail"): RoutePolicy("app_sp", "viewer", "report"),
+    ("GET", "/api/apps/thumbnail"): RoutePolicy("app_sp", "viewer", "status"),
     ("GET", "/api/aws-actual/by-charge-type"): RoutePolicy("app_sp", "viewer", "report"),
     ("GET", "/api/aws-actual/by-cluster"): RoutePolicy("app_sp", "viewer", "report"),
     ("GET", "/api/aws-actual/dashboard-bundle"): RoutePolicy("app_sp", "viewer", "report"),
@@ -118,7 +119,7 @@ ROUTES: dict[tuple[str, str], RoutePolicy] = {
     ("GET", "/api/dbsql/by-user"): RoutePolicy("app_sp", "viewer", "report"),
     ("GET", "/api/dbsql/by-warehouse"): RoutePolicy("app_sp", "viewer", "report"),
     ("GET", "/api/dbsql/dashboard-bundle"): RoutePolicy("app_sp", "viewer", "report"),
-    ("GET", "/api/dbsql/queries-by-user"): RoutePolicy("app_sp", "viewer", "report"),
+    ("GET", "/api/dbsql/queries-by-user"): RoutePolicy("app_sp", "admin", "report"),
     ("GET", "/api/dbsql/status"): RoutePolicy("app_sp", "viewer", "report"),
     ("GET", "/api/dbsql/summary"): RoutePolicy("app_sp", "viewer", "report"),
     ("GET", "/api/dbsql/timeseries"): RoutePolicy("app_sp", "viewer", "report"),
@@ -148,7 +149,7 @@ ROUTES: dict[tuple[str, str], RoutePolicy] = {
     ("GET", "/api/health/detailed"): RoutePolicy("app_sp", "admin", "diagnostic"),
     ("GET", "/api/health/lakebase"): RoutePolicy("app_sp", "viewer_redacted", "status"),
     ("GET", "/api/health/sql-warehouse"): RoutePolicy("app_sp", "viewer_redacted", "status"),
-    ("GET", "/api/permissions/check"): RoutePolicy("user_oauth", "viewer", "identity"),
+    ("GET", "/api/permissions/check"): RoutePolicy("app_sp", "admin", "identity"),
     ("GET", "/api/ping"): RoutePolicy("none", "public", "status"),
     ("POST", "/api/prewarm"): RoutePolicy("app_sp", "viewer", "report"),
     ("GET", "/api/query-diag"): RoutePolicy("app_sp", "admin", "diagnostic"),
@@ -240,9 +241,9 @@ ROUTES: dict[tuple[str, str], RoutePolicy] = {
     ("GET", "/api/tagging/untagged/pipelines"): RoutePolicy("app_sp", "viewer", "report"),
     ("GET", "/api/tagging/untagged/warehouses"): RoutePolicy("app_sp", "viewer", "report"),
     ("GET", "/api/user/feedback-targets"): RoutePolicy("app_sp", "viewer", "status"),
-    ("GET", "/api/user/me"): RoutePolicy("user_identity", "viewer", "identity"),
+    ("GET", "/api/user/me"): RoutePolicy("user_identity", "signed_in", "identity"),
     ("GET", "/api/user/scope"): RoutePolicy("user_identity", "viewer", "identity"),
-    ("GET", "/api/user/service-principals"): RoutePolicy("app_sp", "viewer", "report"),
+    ("GET", "/api/user/service-principals"): RoutePolicy("app_sp", "admin", "report"),
     ("GET", "/api/users-groups/bundle"): RoutePolicy("app_sp", "viewer", "report"),
     ("GET", "/api/users-groups/debug-groups"): RoutePolicy("app_sp", "admin", "diagnostic"),
     ("GET", "/api/users-groups/groups-bundle"): RoutePolicy("app_sp", "viewer", "report"),
@@ -304,27 +305,40 @@ def policy_for(method: str, path: str) -> RoutePolicy | None:
 
 
 def identity_is_trusted() -> bool:
-    """Forwarded identity headers are set by the Databricks Apps proxy.
-
-    Outside Databricks Apps (local development, tests) a client can send any
-    header, so identity is trusted only when COST_OBS_TRUST_FORWARDED_IDENTITY=1
-    is set explicitly.
-    """
-    return bool(os.getenv("DATABRICKS_APP_NAME", "").strip()) or (
-        os.getenv("COST_OBS_TRUST_FORWARDED_IDENTITY", "").strip() == "1"
-    )
+    """Only enable proxy identity inside a Databricks Apps deployment."""
+    return bool(os.getenv("DATABRICKS_APP_NAME", "").strip())
 
 
-def trusted_email(headers: dict[str, str]) -> str:
-    """Signed-in user's email from trusted forwarded headers, else ""."""
+def _single_proxy_header(headers, name: str) -> str:
     if not identity_is_trusted():
         return ""
-    return (headers.get("x-forwarded-email") or "").strip()
+    values = headers.getlist(name) if hasattr(headers, "getlist") else [
+        value for key, value in headers.items() if key.lower() == name
+    ]
+    if not values or len(values) != 1:
+        return ""
+    value = values[0].strip()
+    if not value or "," in value or any(char.isspace() or ord(char) < 33 or ord(char) > 126 for char in value):
+        return ""
+    return value
+
+
+def trusted_email(headers) -> str:
+    """Signed-in user's email from trusted forwarded headers, else ""."""
+    email = _single_proxy_header(headers, "x-forwarded-email")
+    return email.lower() if re.fullmatch(r"[^@]+@[^@]+", email) else ""
 
 
 def request_email(request: Any) -> str:
-    """Trusted signed-in email for a FastAPI/Starlette request, else ""."""
-    return trusted_email({k.lower(): v for k, v in request.headers.items()})
+    """Use the same proxy boundary in middleware and request handlers."""
+    return trusted_email(request.headers)
+
+
+def trusted_request_token(request: Any) -> str:
+    """Only consume a single proxy token paired with an unambiguous identity."""
+    if not request_email(request):
+        return ""
+    return _single_proxy_header(request.headers, "x-forwarded-access-token")
 
 
 def redact_for_viewer(value: Any) -> Any:

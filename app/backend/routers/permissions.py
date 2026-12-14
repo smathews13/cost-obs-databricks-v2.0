@@ -258,31 +258,20 @@ def _check_permissions_sync(bypass_cache: bool = False) -> dict[str, Any]:
 @router.get("/check")
 async def check_permissions(request: Request, refresh: bool = False) -> dict[str, Any]:
     """
-    Check user's access to required system tables.
-
-    When Databricks Apps user authorization is active (x-forwarded-access-token
-    present), checks run as the end user and results are not cached (each user
-    may have different grants). Otherwise cached for 5 minutes per process.
-    Pass ?refresh=true to force a live re-check (e.g. after granting permissions).
+    Check the app service principal's access to required system tables.
+    Pass ?refresh=true to force a live re-check after applying grants.
     """
     from backend.db import _user_token
 
-    # Read the token directly from the request rather than relying on middleware
-    # ContextVar propagation, which is unreliable through BaseHTTPMiddleware.
-    user_token = request.headers.get("x-forwarded-access-token", "")
-    using_user_auth = bool(user_token)
-
-    # Set ContextVar here so it's captured by copy_context() before the daemon thread starts.
-    ctx_tok = _user_token.set(user_token)
+    ctx_tok = _user_token.set("")
     try:
-        bypass = refresh or using_user_auth
         loop = asyncio.get_running_loop()
         ctx = contextvars.copy_context()
         async_fut: asyncio.Future = loop.create_future()
 
         def _run():
             try:
-                r = ctx.run(_check_permissions_sync, bypass_cache=bypass)
+                r = ctx.run(_check_permissions_sync, bypass_cache=refresh)
                 loop.call_soon_threadsafe(async_fut.set_result, r)
             except Exception as exc:
                 if not async_fut.done():
@@ -293,10 +282,5 @@ async def check_permissions(request: Request, refresh: bool = False) -> dict[str
     finally:
         _user_token.reset(ctx_tok)
 
-    from backend.db import _auth_mode
-    # Report the locked mode if known, otherwise fall back to header presence
-    if _auth_mode in ("user", "sp"):
-        result["auth_mode"] = _auth_mode
-    else:
-        result["auth_mode"] = "user" if using_user_auth else "service_principal"
+    result["auth_mode"] = "sp"
     return result

@@ -4,9 +4,10 @@ from __future__ import annotations
 import json
 import logging
 
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 
-from backend import route_policy
+from backend import access_audit, route_policy
 
 logger = logging.getLogger(__name__)
 
@@ -15,7 +16,7 @@ class RoutePolicyMiddleware:
     """Pure ASGI: authorize by the route matrix and redact responses by kind.
 
     - Unclassified /api routes are refused (fail closed).
-    - viewer and above need a trusted signed-in identity.
+    - Opening the app is not a report entitlement.
     - admin routes need the app admin role.
     - viewer_redacted responses drop infrastructure identifiers for non-admins.
     - diagnostic responses always pass through credential redaction.
@@ -40,16 +41,35 @@ class RoutePolicyMiddleware:
             await self.app(scope, receive, send)
             return
 
-        headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
-        email = route_policy.trusted_email(headers)
+        async def send_private(message):
+            if message["type"] == "http.response.start":
+                status = message["status"]
+                if status >= 400 and scope["method"] == "POST":
+                    action = access_audit.POST_ACTIONS.get(path.rstrip("/"))
+                    if action:
+                        outcome = "denied" if status in (401, 403) else "failed" if status >= 500 else "rejected"
+                        access_audit.record(action, email, outcome, http_status=status)
+                headers = MutableHeaders(scope=message)
+                headers["Cache-Control"] = "private, no-store"
+            await send(message)
+
+        email = route_policy.trusted_email(Headers(scope=scope))
         if not email:
-            await JSONResponse({"detail": "Trusted app identity required"}, status_code=401)(scope, receive, send)
+            await JSONResponse({"detail": "Trusted app identity required"}, status_code=401)(
+                scope, receive, send_private
+            )
             return
         from backend.routers.user import _get_user_role
 
-        is_admin = (await _get_user_role(email)) == "admin"
+        role = await _get_user_role(email)
+        scope.setdefault("state", {})["cost_obs_role"] = role
+        is_admin = role == "admin"
         if policy.min_role == "admin" and not is_admin:
-            await JSONResponse({"detail": "Admin access required"}, status_code=403)(scope, receive, send)
+            await JSONResponse({"detail": "Admin access required"}, status_code=403)(scope, receive, send_private)
+            return
+        if policy.min_role in {"viewer", "viewer_redacted"} and role not in {"consumer", "admin"}:
+            await JSONResponse({"detail": "An app administrator must grant you Cost Observability report access."},
+                               status_code=403)(scope, receive, send_private)
             return
 
         transform = None
@@ -58,9 +78,9 @@ class RoutePolicyMiddleware:
         elif policy.min_role == "viewer_redacted" and not is_admin:
             transform = route_policy.redact_for_viewer
         if transform is None:
-            await self.app(scope, receive, send)
+            await self.app(scope, receive, send_private)
             return
-        await self._send_transformed(scope, receive, send, transform)
+        await self._send_transformed(scope, receive, send_private, transform)
 
     async def _send_transformed(self, scope, receive, send, transform):
         start: dict | None = None

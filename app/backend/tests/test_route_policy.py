@@ -8,7 +8,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from backend import route_policy
-from backend.app import app
+from backend.app import PrivacyMaskingMiddleware, app
 from backend.route_policy_middleware import RoutePolicyMiddleware
 
 VIEWER = {"X-Forwarded-Email": "viewer@example.com"}
@@ -16,7 +16,7 @@ ADMIN = {"X-Forwarded-Email": "admin@example.com"}
 
 
 async def _role(email):
-    return "admin" if email.startswith("admin@") else "consumer"
+    return {"admin@example.com": "admin", "viewer@example.com": "consumer"}.get(email, "restricted")
 
 
 @pytest.fixture
@@ -115,12 +115,31 @@ def test_viewer_reads_dashboards_and_ask_genie_never_uses_the_app_principal(clie
 
 def test_missing_or_untrusted_identity_is_refused(client, monkeypatch):
     assert client.get("/api/billing/summary").status_code == 401
-    monkeypatch.delenv("COST_OBS_TRUST_FORWARDED_IDENTITY", raising=False)
+    monkeypatch.delenv("COST_OBS_TEST_PROXY", raising=False)
+    monkeypatch.setenv("COST_OBS_TRUST_FORWARDED_IDENTITY", "1")
     monkeypatch.delenv("DATABRICKS_APP_NAME", raising=False)
     # Outside Databricks Apps, a client-supplied identity header is not trusted.
     assert client.get("/api/settings/resources", headers=ADMIN).status_code == 401
     monkeypatch.setenv("DATABRICKS_APP_NAME", "cost-obs")
     assert route_policy.trusted_email({"x-forwarded-email": "admin@example.com"}) == "admin@example.com"
+
+
+def test_platform_access_without_cost_entitlement_can_only_check_own_identity(client):
+    headers = {"X-Forwarded-Email": "unassigned@example.com"}
+    me = client.get("/api/user/me", headers=headers)
+    assert me.status_code == 200 and me.json()["role"] == "restricted"
+    assert me.json()["capabilities"]["can_view_dashboards"] is False
+    for path in ("/api/billing/summary", "/api/dbsql/top-queries", "/api/ai-gateway/dashboard-bundle",
+                 "/api/settings/mv-sources", "/api/setup/workspace-filter", "/api/user/scope"):
+        response = client.get(path, headers=headers)
+        assert response.status_code == 403
+        assert response.headers["cache-control"] == "private, no-store"
+
+
+def test_ambiguous_proxy_identity_is_not_used(client):
+    headers = [("X-Forwarded-Email", "admin@example.com"), ("X-Forwarded-Email", "viewer@example.com")]
+    assert client.get("/api/user/me", headers=headers).status_code == 401
+    assert client.get("/api/user/me", headers={"X-Forwarded-Email": "viewer@example.com, admin@example.com"}).status_code == 401
 
 
 def test_public_and_unknown_routes(client):
@@ -134,6 +153,28 @@ def _mini_app(payload, path):
 
     return RoutePolicyMiddleware(Starlette(routes=[Route(path, handler)]))
 
+
+def test_report_boundary_masks_admin_warmed_data_and_never_mutates_shared_result():
+    payload = {
+        "top_queries": [{"statement_preview": "PRIVATE SQL", "executed_by": "alice@example.com", "cost": 9}],
+        "nested": {"ownerEmail": "alice@example.com", "alice@example.com": 2},
+        "detail": "Report failure includes PRIVATE SQL",
+    }
+
+    async def report(_request):
+        return JSONResponse(payload)
+
+    path = "/api/dbsql/top-queries"
+    mini = RoutePolicyMiddleware(PrivacyMaskingMiddleware(Starlette(routes=[Route(path, report)])))
+    with patch("backend.routers.user._get_user_role", AsyncMock(side_effect=_role)), \
+         patch("backend.privacy.masking_config", return_value={"mask_identities": False, "mask_query_text": False}):
+        client = TestClient(mini)
+        assert client.get(path, headers=ADMIN).json() == payload
+        viewer = client.get(path, headers=VIEWER)
+        assert viewer.status_code == 200 and viewer.headers["cache-control"] == "private, no-store"
+        assert "PRIVATE SQL" not in viewer.text and "alice@example.com" not in viewer.text
+        assert viewer.json()["top_queries"][0]["cost"] == 9
+        assert client.get(path, headers=ADMIN).json() == payload
 
 def test_viewer_redacted_responses_hide_infrastructure_for_viewers_only():
     payload = {
@@ -174,7 +215,7 @@ def test_static_and_conversational_scopes_are_distinct_and_visible(client):
     assert body["static_report"]["coverage"] == "selected_workspaces"
     assert body["static_report"]["workspace_count"] == 2
     assert body["ask_genie"]["principal"] == "signed_in_user"
-    assert body["ask_genie"]["identity"] in ("viewer@example.com", "[masked identity]")
+    assert body["ask_genie"]["identity"] == "viewer@example.com"
     with patch("backend.workspace_filter.get_configured_workspace_ids", return_value=[]):
         body = client.get("/api/user/scope", headers=VIEWER).json()
     assert body["static_report"]["coverage"] == "all_workspaces"
@@ -207,13 +248,16 @@ def test_role_preflight_reports_missing_roles_before_mutation():
     assert result["roles"]["workspace_admin"] is False
     assert result["roles"]["metastore_admin"] is False
     assert result["actions"]["grant-sp-system-access"]["missing"] == ["metastore_admin"]
-    assert result["actions"]["ensure-catalog"]["missing"] == ["metastore_admin_or_catalog_owner"]
-    assert result["actions"]["grant-sp-audit-access"]["unknown"] == ["account_admin"]
+    assert result["actions"]["ensure-catalog"]["allowed"] is True
+    assert result["actions"]["grant-catalog-access"]["unknown"] == ["catalog_grant_authority"]
+    assert result["actions"]["grant-sp-audit-access"]["missing"] == ["metastore_admin"]
+    assert result["actions"]["enable-audit-system-schema"]["unknown"] == ["system_schema_admin"]
     assert result["actions"]["create-tables"]["allowed"] is True
 
     ok = role_preflight.preflight("tok", "app_cat", client=_Client(groups=("admins", "metastore-admins")))
     assert ok["roles"]["workspace_admin"] is True and ok["roles"]["metastore_admin"] is True
     assert ok["actions"]["grant-sp-system-access"]["allowed"] is True
+    assert ok["actions"]["enable-audit-system-schema"]["allowed"] is True
 
 
 def test_role_preflight_without_a_user_token_never_uses_the_app_principal():
@@ -224,19 +268,22 @@ def test_role_preflight_without_a_user_token_never_uses_the_app_principal():
     assert roles["metastore_admin"] is None and roles["workspace_admin"] is None
 
 
-def test_privileged_setup_step_returns_412_before_changing_anything(client):
+def test_privileged_setup_step_returns_412_before_changing_anything(client, monkeypatch):
     from backend import role_preflight
+
+    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "sp-id")
 
     def no_roles(*_a, **_k):
         return {"identity": "admin@example.com", "workspace_admin": True, "metastore_admin": False,
-                "catalog_owner": False, "account_admin": None, "token_present": True}
+                "catalog_owner": False, "catalog_manage": False, "account_admin": None, "token_present": True}
 
     with patch.object(role_preflight, "caller_roles", side_effect=no_roles), \
             patch("backend.routers.setup.get_catalog_schema", return_value=("app_cat", "app_sch")), \
-            patch("backend.db.get_user_workspace_client", side_effect=AssertionError("must not mutate")):
-        response = client.post("/api/setup/grant-catalog-access", headers=ADMIN)
+            patch("backend.routers.setup._apply_caller_grants", side_effect=AssertionError("must not mutate")):
+        response = client.post("/api/setup/grant-catalog-access", headers={**ADMIN, "X-Forwarded-Access-Token": "tok"})
     assert response.status_code == 412
-    assert response.json()["detail"]["missing_roles"] == ["metastore_admin_or_catalog_owner"]
+    assert response.json()["detail"]["missing_roles"] == ["catalog_grant_authority"]
+    assert "TO `sp-id`" in response.json()["sql"]
 
 
 def test_published_route_matrix_matches_the_enforced_table():

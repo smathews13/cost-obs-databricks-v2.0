@@ -5,19 +5,25 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import re
 import threading
 import time
 from typing import Any
 
 _IDENTITY_KEYS = {
     "client_user",
+    "actor",
     "created_by",
+    "display_name",
+    "email_address",
     "creator",
     "email",
     "executed_as_user_id",
     "executed_by",
     "granted_by",
     "identity",
+    "principal",
+    "principal_name",
     "owner",
     "requester",
     "run_as",
@@ -25,6 +31,7 @@ _IDENTITY_KEYS = {
     "subject_id",
     "user",
     "user_email",
+    "user_id",
     "user_identity",
     "user_name",
     "username",
@@ -33,12 +40,18 @@ _IDENTITY_KEYS = {
 _QUERY_TEXT_KEYS = {
     "generated_sql",
     "query",
+    "query_preview",
     "query_text",
+    "query_sql",
     "sql",
+    "sql_preview",
+    "sql_text",
     "statement",
     "statement_preview",
     "statement_text",
 }
+_EMAIL = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+")
+_FREEFORM_DETAIL = {"detail", "error", "error_message", "message", "reason", "warning"}
 _cache_lock = threading.Lock()
 _cache: tuple[float, dict[str, bool]] = (0.0, {})
 _CACHE_SECONDS = 5.0
@@ -84,6 +97,10 @@ def _mask_identity(value: Any) -> Any:
     if value is None:
         return None
     key = os.environ.get("COST_OBS_MASKING_KEY", "").encode()
+    # Keep distinct report labels across workers without publishing a key or
+    # using an unkeyed hash of predictable email addresses.
+    if not key and (secret := os.environ.get("DATABRICKS_CLIENT_SECRET")):
+        key = hmac.new(secret.encode(), b"cost-obs:report-identity:v1", hashlib.sha256).digest()
     if not key:
         return "[masked identity]"
     digest = hmac.new(key, str(value).encode(), hashlib.sha256).hexdigest()[:12]
@@ -96,10 +113,15 @@ def mask_payload(
     mask_identities: bool,
     mask_query_text: bool,
     parent_key: str = "",
+    scrub_unstructured: bool = False,
 ) -> Any:
     """Recursively mask configured fields while preserving response shape."""
 
-    normalized_parent = parent_key.lower()
+    normalized_parent = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", parent_key).lower()
+    if scrub_unstructured and normalized_parent in _FREEFORM_DETAIL and isinstance(payload, (str, list, dict)):
+        return "Report detail is available to an app administrator."
+    if normalized_parent == "users" and type(payload) in (int, float):
+        return payload  # Aggregate count, not the user list.
     if mask_identities and normalized_parent in _IDENTITY_KEYS and not isinstance(payload, (dict, list)):
         return _mask_identity(payload)
     if mask_query_text and normalized_parent in _QUERY_TEXT_KEYS:
@@ -111,8 +133,10 @@ def mask_payload(
                 mask_identities=mask_identities,
                 mask_query_text=mask_query_text,
                 parent_key=str(key),
+                scrub_unstructured=scrub_unstructured,
             )
             for key, value in payload.items()
+            if not (scrub_unstructured and _EMAIL.search(str(key)))
         }
     if isinstance(payload, list):
         return [
@@ -121,7 +145,10 @@ def mask_payload(
                 mask_identities=mask_identities,
                 mask_query_text=mask_query_text,
                 parent_key=parent_key,
+                scrub_unstructured=scrub_unstructured,
             )
             for item in payload
         ]
+    if scrub_unstructured and isinstance(payload, str):
+        return _EMAIL.sub("[masked identity]", payload)
     return payload

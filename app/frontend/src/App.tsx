@@ -264,7 +264,7 @@ export function DashboardTabNavigation({
   );
 }
 
-const queryClient = new QueryClient({
+const createReportQueryClient = () => new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 30 * 60 * 1000, // 30 minutes - data doesn't change often
@@ -279,7 +279,8 @@ const queryClient = new QueryClient({
 interface User {
   email: string;
   name: string;
-  role?: "admin" | "consumer";
+  role: "admin" | "consumer" | "restricted";
+  capabilities: { can_view_dashboards: boolean };
 }
 
 const RAIL_STATUS_BADGE_CLASS = "rail-status-badge relative inline-flex h-[22px] w-[104px] min-w-0 shrink-0 items-center justify-center gap-[3px] overflow-hidden rounded-[4px] px-[6px] text-[10px] font-bold leading-[10px]";
@@ -529,7 +530,7 @@ function SpGrantsBanner({ onOpenSettings }: { onOpenSettings: () => void }) {
   );
 }
 
-function Dashboard() {
+function Dashboard({ user }: { user: User }) {
   useKeepAlive();
   const [appSettings, setAppSettings] = useState<AppSettings>(loadAppSettings);
   const defaultRange = useDefaultDateRange(appSettings.defaultDateRangeDays);
@@ -686,15 +687,6 @@ function Dashboard() {
       return () => mq.removeEventListener("change", apply);
     }
   }, [appSettings.theme]);
-
-  const { data: user } = useQuery<User>({
-    queryKey: ["user"],
-    queryFn: async () => {
-      const response = await fetch("/api/user/me");
-      if (!response.ok) throw new Error("Failed to fetch user");
-      return response.json();
-    },
-  });
 
   const { data: accountInfo } = useAccountInfo();
 
@@ -1647,6 +1639,7 @@ function Dashboard() {
         ) : activeTab === "sql" ? (
           <TabErrorBoundary tabName="SQL">
           <SQLWarehousing360
+            canDrillIntoUsers={user.role === "admin"}
             sqlBreakdownData={sqlBreakdown}
             queryData={dbsqlData ?? undefined}
             isLoading={sqlLoading || dbsqlLoading || dbsqlFetching || dbsqlData === null}
@@ -1662,6 +1655,7 @@ function Dashboard() {
         ) : activeTab === "users-groups" ? (
           <TabErrorBoundary tabName="Users">
           <UsersGroups
+            canDrillIntoUsers={user.role === "admin"}
             startDate={dateRange.startDate}
             endDate={dateRange.endDate}
             dateRange={dateRange}
@@ -1796,13 +1790,51 @@ class ErrorBoundary extends React.Component<
   }
 }
 
+const identityQueryClient = new QueryClient();
+
+function ReportSession({ user }: { user: User }) {
+  const [reportQueryClient] = useState(createReportQueryClient);
+  return (
+    <QueryClientProvider client={reportQueryClient}>
+      <PricingProvider>
+        <Dashboard user={user} />
+      </PricingProvider>
+    </QueryClientProvider>
+  );
+}
+
+function ReportAccessGate() {
+  const { data: user, isPending, isError, refetch } = useQuery<User>({
+    queryKey: ["user"],
+    queryFn: async () => {
+      const response = await fetch("/api/user/me", { cache: "no-store" });
+      if (!response.ok) throw new Error("Failed to verify report access");
+      return response.json();
+    },
+    retry: false,
+    refetchInterval: 15_000,
+  });
+  if (!isError && user?.capabilities.can_view_dashboards && ["admin", "consumer"].includes(user.role)) {
+    return <ReportSession key={`${user.email}:${user.role}`} user={user} />;
+  }
+  return (
+    <main className="mx-auto max-w-xl p-8">
+      <h1 className="text-xl font-semibold">Cost Observability</h1>
+      <p className="mt-3" role="status">
+        {isPending ? "Checking report access…" : isError
+          ? "We couldn’t verify your access. Reopen this app from Databricks Apps and try again."
+          : "You can open this app, but you don’t have report access. Ask an app administrator to add you under Settings → User permissions."}
+      </p>
+      {!isPending && <button className="mt-4 underline" onClick={() => void refetch()}>Check again</button>}
+    </main>
+  );
+}
+
 function App() {
   return (
     <ErrorBoundary>
-      <QueryClientProvider client={queryClient}>
-        <PricingProvider>
-          <Dashboard />
-        </PricingProvider>
+      <QueryClientProvider client={identityQueryClient}>
+        <ReportAccessGate />
       </QueryClientProvider>
     </ErrorBoundary>
   );
