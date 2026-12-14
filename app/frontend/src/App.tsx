@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } from "react";
+import { createPortal } from "react-dom";
 import { QueryClient, QueryClientProvider, useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import { TabRefreshRegion } from "@/components/TabRefreshRegion";
 import { SetupWizard } from "@/components/SetupWizard";
@@ -1790,7 +1791,7 @@ class ErrorBoundary extends React.Component<
   }
 }
 
-const identityQueryClient = new QueryClient();
+class TransientAccessError extends Error {}
 
 function ReportSession({ user }: { user: User }) {
   const [reportQueryClient] = useState(createReportQueryClient);
@@ -1804,18 +1805,35 @@ function ReportSession({ user }: { user: User }) {
 }
 
 function ReportAccessGate() {
-  const { data: user, isPending, isError, refetch } = useQuery<User>({
+  const { data: user, isPending, isError, failureCount, refetch } = useQuery<User>({
     queryKey: ["user"],
     queryFn: async () => {
-      const response = await fetch("/api/user/me", { cache: "no-store" });
+      const response = await fetch("/api/user/me", { cache: "no-store" }).catch(() => {
+        throw new TransientAccessError();
+      });
+      if (response.status >= 500) throw new TransientAccessError();
       if (!response.ok) throw new Error("Failed to verify report access");
       return response.json();
     },
-    retry: false,
+    retry: (count, error) => count === 0 && error instanceof TransientAccessError,
+    retryDelay: 1000,
+    networkMode: "always",
     refetchInterval: 15_000,
   });
-  if (!isError && user?.capabilities.can_view_dashboards && ["admin", "consumer"].includes(user.role)) {
-    return <ReportSession key={`${user.email}:${user.role}`} user={user} />;
+  if (!isError && user?.email && user.capabilities?.can_view_dashboards === true && ["admin", "consumer"].includes(user.role)) {
+    return (
+      <>
+        <ReportSession key={`${user.email}:${user.role}`} user={user} />
+        {/* Hide the app and its body-level dialog portals without losing drafts. */}
+        {failureCount > 0 && createPortal(
+          <div data-access-retry="">
+            <style>{"body > :not([data-access-retry]) { display: none !important; }"}</style>
+            <p role="status" className="p-8">Rechecking report access…</p>
+          </div>,
+          document.body,
+        )}
+      </>
+    );
   }
   return (
     <main className="mx-auto max-w-xl p-8">
@@ -1831,6 +1849,7 @@ function ReportAccessGate() {
 }
 
 function App() {
+  const [identityQueryClient] = useState(() => new QueryClient());
   return (
     <ErrorBoundary>
       <QueryClientProvider client={identityQueryClient}>

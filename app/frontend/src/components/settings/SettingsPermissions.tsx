@@ -366,6 +366,18 @@ export function SettingsPermissions() {
 
   const isSP = authStatus?.identity === "service_principal";
   const noToken = !authStatus?.token_present;
+  const { data: systemSql, isLoading: grantsLoading, refetch: retryGrants } = useQuery({
+    queryKey: ["settings-system-grants", authStatus?.sp_client_id],
+    enabled: !!authStatus && (isSP || noToken),
+    queryFn: async (): Promise<string> => {
+      const response = await fetch("/api/setup/role-preflight");
+      const sql = response.ok ? (await response.json()).manual_grants?.system_sql : null;
+      if (typeof sql !== "string" || !sql.trim()) throw new Error("Grant SQL unavailable");
+      return sql;
+    },
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
 
   if (isLoading) {
     return (
@@ -388,33 +400,19 @@ export function SettingsPermissions() {
     : overall === "not_ready" ? "System tables not accessible — run the grants below"
     : readinessLoading ? "Checking system-table access…" : "System-table access status unknown";
 
-  const spName = authStatus?.sp_display_name || authStatus?.sp_client_id || "<service-principal>";
+  const spName = authStatus?.sp_client_id || authStatus?.sp_display_name;
   const cat = authStatus?.catalog || "<your_catalog>";
   const sch = authStatus?.schema || "<your_schema>";
   const userEmail = authStatus?.user_email;
-  const appGrants =
-`-- System tables (billing + query history + compute + lakeflow)
--- WHO: Must be run by a metastore admin or account admin.
--- WHEN: Required once when the app is first created (SP is tied to the app, not the code).
-GRANT USE CATALOG ON CATALOG system TO \`${spName}\`;
-GRANT USE SCHEMA ON SCHEMA system.billing TO \`${spName}\`;
-GRANT SELECT ON TABLE system.billing.usage TO \`${spName}\`;
-GRANT SELECT ON TABLE system.billing.list_prices TO \`${spName}\`;
-GRANT SELECT ON TABLE system.billing.account_prices TO \`${spName}\`;
-GRANT USE SCHEMA ON SCHEMA system.query TO \`${spName}\`;
-GRANT SELECT ON TABLE system.query.history TO \`${spName}\`;
-GRANT USE SCHEMA ON SCHEMA system.compute TO \`${spName}\`;
-GRANT SELECT ON TABLE system.compute.clusters TO \`${spName}\`;
-GRANT USE SCHEMA ON SCHEMA system.lakeflow TO \`${spName}\`;
-GRANT SELECT ON TABLE system.lakeflow.pipelines TO \`${spName}\`;
-GRANT USE SCHEMA ON SCHEMA system.serving TO \`${spName}\`;
-GRANT SELECT ON TABLE system.serving.served_entities TO \`${spName}\`;
+  const appGrants = systemSql && spName ?
+`-- System tables (run as metastore admin)
+${systemSql}
 
 -- App schema (materialized views)
 GRANT USE CATALOG ON CATALOG \`${cat}\` TO \`${spName}\`;
 GRANT USE SCHEMA ON SCHEMA \`${cat}\`.\`${sch}\` TO \`${spName}\`;
 GRANT CREATE TABLE ON SCHEMA \`${cat}\`.\`${sch}\` TO \`${spName}\`;
-GRANT SELECT ON SCHEMA \`${cat}\`.\`${sch}\` TO \`${spName}\`;`;
+GRANT SELECT ON SCHEMA \`${cat}\`.\`${sch}\` TO \`${spName}\`;` : null;
 
   const preStyle: React.CSSProperties = {
     backgroundColor: T.codeBg,
@@ -430,6 +428,7 @@ GRANT SELECT ON SCHEMA \`${cat}\`.\`${sch}\` TO \`${spName}\`;`;
     margin: 0,
   };
   const copyGrantSql = () => {
+    if (!appGrants) return;
     navigator.clipboard?.writeText(appGrants);
     setSqlCopied(true);
     toast("GRANT SQL copied");
@@ -642,11 +641,11 @@ GRANT SELECT ON SCHEMA \`${cat}\`.\`${sch}\` TO \`${spName}\`;`;
               <div style={{ marginBottom: 12 }}>
                 <Callout tone="warning">
                   <div style={{ fontWeight: 600, marginBottom: 4 }}>System-table grants pending</div>
-                  <div style={{ marginBottom: 8 }}>Each new app deploy gets a fresh service principal, so grants don't carry over. Until they run, affected metrics show <em>unavailable</em> (never $0.00). Run this as a metastore admin, then re-check.</div>
-                  <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8 }}>
+                  <div style={{ marginBottom: 8 }}>Ask a metastore admin to run the grants for this app’s service principal, then re-check. Until then, affected metrics show <em>unavailable</em>.</div>
+                  {appGrants && <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8 }}>
                     <SecondaryButton onClick={copyGrantSql}><span className="inline-flex items-center gap-1.5">{copyIcon}{sqlCopied ? "Copied" : "Copy SQL"}</span></SecondaryButton>
-                  </div>
-                  <pre style={preStyle}>{appGrants}</pre>
+                  </div>}
+                  {appGrants && <pre style={preStyle}>{appGrants}</pre>}
                 </Callout>
               </div>
             )}
@@ -661,11 +660,15 @@ GRANT SELECT ON SCHEMA \`${cat}\`.\`${sch}\` TO \`${spName}\`;`;
               </button>
               {grantsOpen && (
                 <div style={{ borderTop: `1px solid ${T.borderRow}`, padding: "12px 14px", display: "flex", flexDirection: "column", gap: 8 }}>
-                  <div style={{ fontSize: 12, color: T.textSecondary }}>Target SP: <MonoChip>{spName}</MonoChip> · Warehouse <strong>CAN_USE</strong> can't be granted via SQL — set it in SQL Warehouses → Permissions (the app also attempts this on startup).</div>
+                  <div style={{ fontSize: 12, color: T.textSecondary }}>Target SP: <MonoChip>{spName || "Unknown"}</MonoChip> · Ask a warehouse manager to grant <strong>CAN_USE</strong> in SQL Warehouses → Permissions. The SQL below does not grant warehouse access.</div>
+                  {appGrants ? <>
                   <div style={{ display: "flex", justifyContent: "flex-end" }}>
                     <SecondaryButton onClick={copyGrantSql}><span className="inline-flex items-center gap-1.5">{copyIcon}{sqlCopied ? "Copied" : "Copy SQL"}</span></SecondaryButton>
                   </div>
                   <pre style={preStyle}>{appGrants}</pre>
+                  </> : grantsLoading ? "Loading grant SQL…" : (
+                    <div role="alert">Grant SQL unavailable. <LinkButton onClick={() => retryGrants()}>Retry</LinkButton></div>
+                  )}
                   {userEmail && userEmail !== spName && (
                     <>
                       <div style={{ fontSize: 12, color: T.textSecondary, marginTop: 4 }}>Optional — user read access for {userEmail}:</div>

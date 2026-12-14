@@ -3,9 +3,7 @@
  *
  * Key invariants:
  * 1. SP client ID and display name are rendered from /api/settings/auth-status.
- * 2. The grant SQL bundle uses the actual SP name (not a placeholder).
- * 3. After running grants, the readiness cache is invalidated.
- * 4. When SP is the active identity, the remediation bundle is shown.
+ * 2. The copied grant bundle uses the backend SQL and targets the SP client ID.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
@@ -35,7 +33,13 @@ const SP_AUTH_STATUS = {
   schema: "coc",
 };
 
-function mockApis(authStatus: object, permissionsPayload?: object, userPermissions?: object) {
+const SYSTEM_SQL = [
+  "GRANT USE CATALOG ON CATALOG `system` TO `0000-aaaa-bbbb-1234`;",
+  ...["compute.warehouse_events", "lakeflow.jobs", "lakeflow.job_run_timeline", "access.audit"]
+    .map(table => `GRANT SELECT ON TABLE \`system\`.\`${table.replace(".", "`.`")}\` TO \`0000-aaaa-bbbb-1234\`;`),
+].join("\n");
+
+function mockApis(authStatus: object, permissionsPayload?: object, userPermissions?: object, systemSql = SYSTEM_SQL) {
   const defaultUserPermissions = {
     admins: [],
     consumers: [],
@@ -51,6 +55,9 @@ function mockApis(authStatus: object, permissionsPayload?: object, userPermissio
 
   fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (url === "/api/setup/role-preflight") {
+      return Promise.resolve(new Response(JSON.stringify({ manual_grants: { system_sql: systemSql } })));
+    }
     if (url.includes("/api/settings/auth-status")) {
       return Promise.resolve(
         new Response(JSON.stringify(authStatus), {
@@ -131,8 +138,6 @@ describe("SettingsPermissions — SP identity panel", () => {
     mockApis(SP_AUTH_STATUS);
     renderPermissions();
 
-    // The display name appears in more than one place (Running-as chip + the grant
-    // bundle's Target-SP chip), so match all occurrences.
     await waitFor(() => {
       expect(screen.getAllByText("cost-observer-app-sp").length).toBeGreaterThan(0);
     });
@@ -140,36 +145,31 @@ describe("SettingsPermissions — SP identity panel", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Grant SQL bundle uses the actual SP name
+// Grant SQL bundle
 // ---------------------------------------------------------------------------
 
-describe("SettingsPermissions — grant bundle targets actual SP name", () => {
-  it("grant SQL uses sp_display_name, not a placeholder", async () => {
+describe("SettingsPermissions — grant bundle", () => {
+  it("copies the displayed backend grants and app schema SQL for the same SP", async () => {
+    const user = userEvent.setup();
     mockApis(SP_AUTH_STATUS);
     renderPermissions();
 
-    // Wait for auth status to load and grant bundle to appear
-    await waitFor(() => {
-      // The grant bundle is rendered when identity is SP or token is absent
-      const codeBlocks = document.querySelectorAll("code, pre");
-      const sqlText = Array.from(codeBlocks).map(el => el.textContent ?? "").join("\n");
-      // Must reference the real SP name, not a generic placeholder
-      expect(sqlText).toContain("cost-observer-app-sp");
-      expect(sqlText).not.toContain("<service-principal>");
-    });
+    await user.click(await screen.findByRole("button", { name: "Copy SQL" }));
+    const copied = await navigator.clipboard.readText();
+    expect(copied).toBe(document.querySelector("pre")?.textContent);
+    expect(copied).toContain(SYSTEM_SQL);
+    expect(copied).toContain("GRANT CREATE TABLE ON SCHEMA `main`.`coc` TO `0000-aaaa-bbbb-1234`;");
+    expect(copied).not.toContain(SP_AUTH_STATUS.user_email);
+    expect(screen.getByText(/ask a warehouse manager/i)).toHaveTextContent("CAN_USE");
+    expect(screen.queryByText(/on startup/i)).not.toBeInTheDocument();
   });
 
-  it("grant SQL does not include the requesting user's email when they differ from SP", async () => {
-    // SP auth — user_email is the SP's own email
-    mockApis(SP_AUTH_STATUS);
+  it("does not offer incomplete SQL when system grants are missing", async () => {
+    mockApis(SP_AUTH_STATUS, undefined, undefined, "");
     renderPermissions();
 
-    await waitFor(() => {
-      const codeBlocks = document.querySelectorAll("code, pre");
-      const sqlText = Array.from(codeBlocks).map(el => el.textContent ?? "").join("\n");
-      // Section 1 grants must target the SP; no user-specific grants when SP is active identity
-      expect(sqlText).toContain("GRANT USE CATALOG ON CATALOG system TO");
-    });
+    expect(await screen.findByText(/Grant SQL unavailable/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Copy SQL" })).not.toBeInTheDocument();
   });
 });
 

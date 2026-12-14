@@ -118,6 +118,10 @@ def mask_payload(
     """Recursively mask configured fields while preserving response shape."""
 
     normalized_parent = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", parent_key).lower()
+    if normalized_parent == "reason" and payload in (
+        "shared_scope_unsupported", "usage_query_failed", "warehouse_access", "grants_missing",
+    ):
+        return payload
     if scrub_unstructured and normalized_parent in _FREEFORM_DETAIL and isinstance(payload, (str, list, dict)):
         return "Report detail is available to an app administrator."
     if normalized_parent == "users" and type(payload) in (int, float):

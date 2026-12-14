@@ -37,6 +37,26 @@ the `app/` directory manually for the first install.
 Use the sole deployment guide:
 [Cost Observability v2.1 Deployment](docs/DEPLOYMENT_V2.1.md).
 
+### Access and recovery changes — 2026-12-14
+
+Before upgrading, confirm an Admin can sign in and assign Consumer or Admin
+to each approved viewer. App `CAN_USE` alone permits launch, not report access.
+Consumers see the full configured reporting scope, potentially the whole account.
+Dashboard filters do not restrict a viewer to their own workspaces.
+
+- Consumer reports mask recognized identities and SQL text. The underlying
+  gold tables retain sensitive data, so restrict direct Unity Catalog access.
+- For missing permissions, use **Settings → Identity & Permissions**. The
+  generated SQL now includes warehouse events, jobs, job run timelines and
+  audit. An authorized operator applies the grants and assigns warehouse
+  `CAN USE` separately. Restarting the app does not grant access.
+- Review `cost_obs.access_change` in application logs for role and workspace
+  scope changes and denied writes. Events use aliases rather than raw IDs.
+- Reports are hidden during a transient access-check failure. A successful
+  retry keeps the active tab and drafts; denial clears the session. Report
+  errors preserve known status codes so unsupported shared data is not
+  mistaken for a query failure.
+
 ### Receiving updates from Git
 
 After the bundle install, you can pull new releases from this repository with Deploy from Git instead of rerunning the bundle. Updates from Git replace the app code only; when release notes say the bundle or the setup job changed, rerun `databricks bundle deploy` and `databricks bundle run cost_obs_setup` with the same target instead.
