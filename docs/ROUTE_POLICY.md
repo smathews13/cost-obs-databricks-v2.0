@@ -152,6 +152,12 @@ for the target securable (`GET /api/setup/role-preflight`).
 | POST | `/api/settings/azure-connections` | app_sp | admin | settings |
 | DELETE | `/api/settings/azure-connections/{connection_id}` | app_sp | admin | settings |
 | GET | `/api/settings/billing-access` | app_sp | admin | settings |
+| GET | `/api/settings/branding` | app_sp | admin | settings |
+| PUT | `/api/settings/branding/organizations` | app_sp | admin | settings |
+| DELETE | `/api/settings/branding/organizations/{domain}` | app_sp | admin | settings |
+| DELETE | `/api/settings/branding/organizations/{domain}/logo` | app_sp | admin | settings |
+| GET | `/api/settings/branding/organizations/{domain}/logo` | app_sp | admin | settings |
+| PUT | `/api/settings/branding/organizations/{domain}/logo` | app_sp | admin | settings |
 | GET | `/api/settings/catalog` | app_sp | admin | settings |
 | POST | `/api/settings/catalog` | app_sp | admin | settings |
 | GET | `/api/settings/cloud-connections` | app_sp | admin | settings |
@@ -226,6 +232,8 @@ for the target securable (`GET /api/setup/role-preflight`).
 | GET | `/api/tagging/untagged/warehouses` | app_sp | viewer | report |
 | GET | `/api/user/feedback-targets` | app_sp | viewer | status |
 | GET | `/api/user/me` | user_identity | signed_in | identity |
+| GET | `/api/user/organization` | app_sp | signed_in | identity |
+| GET | `/api/user/organization/logo` | app_sp | signed_in | identity |
 | GET | `/api/user/scope` | user_identity | viewer | identity |
 | GET | `/api/user/service-principals` | app_sp | admin | report |
 | GET | `/api/users-groups/bundle` | app_sp | viewer | report |

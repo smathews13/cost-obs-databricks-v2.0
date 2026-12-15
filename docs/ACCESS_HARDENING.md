@@ -132,14 +132,17 @@ grant or dashboard permission is needed to emit events.
   A save with no role differences is `unchanged`. Lakebase reads the prior
   roles under the write lock and logs success after commit. Legacy Delta
   uses the pre-save snapshot. A bootstrap check that finds an existing
-  administrator without writing is not a change.
+  administrator without writing is not a change. For the initial Lakebase
+  owner, search the **setup job output** for `cost_obs.access_change`.
+  The job records `bootstrap_admin` only after commit, with generic masked
+  identities because it runs separately from the app.
 - `workspace_scope`: compare `before` and `after`. `selected` lists workspace
   aliases, `all` means the saved restriction was cleared, and `unknown`
   indicates an unavailable prior snapshot. `deployment_override` flags when
   deployment settings take precedence over the saved policy. Check `storage`:
-  `lakebase` or `file_and_delta` means the save succeeded; `file_only` with
-  outcome `partial` means the local policy changed but the Delta backup failed.
-  Resolve this before restarting the app.
+  `lakebase` or `file_and_delta` means the save succeeded. If the Delta
+  write fails, the running app keeps the previous policy and returns 503.
+  Retry the save and verify the selected workspaces before restarting.
 - The same write routes record `denied` for HTTP 401/403, `rejected` for
   other 4xx responses, and `failed` for 5xx responses. Bootstrap errors
   returned as application-level failures are also recorded. An unverified

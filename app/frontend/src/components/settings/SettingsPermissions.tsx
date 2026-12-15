@@ -7,7 +7,8 @@ import type { ReadinessResult } from "./ReadinessChecks";
 import { READINESS_QUERY_KEY } from "@/hooks/useFeatureAvailability";
 import { Group, Row, SecondaryButton, LinkButton, MonoChip, Callout, T, MONO } from "./dubois";
 import { useToast } from "./toast";
-import { organizationForEmail } from "@/utils/domainIcons";
+import { OrganizationBadge } from "@/components/OrganizationBadge";
+import { organizationForEmail, useBrandingSettings } from "@/utils/organizations";
 import { InfoPopover } from "@/components/ui/InfoPopover";
 import "./settings.css";
 import type {
@@ -29,34 +30,15 @@ type UserPermissions = UserPermissionsPayload;
 type AuthStatus = AuthStatusPayload;
 
 function OrganizationIdentity({ email }: { email: string }) {
-  const organization = organizationForEmail(email);
-  const monogram = organization.name
-    .split(/[\s-]+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((word) => word[0])
-    .join("")
-    .toUpperCase();
+  const { data: branding } = useBrandingSettings();
+  const organization = organizationForEmail(email, branding?.organizations);
   return (
     <span
       data-testid="settings-user-organization"
       title={`${organization.name} (${organization.domain})`}
       className="flex min-w-0 items-center gap-2"
     >
-      <span
-        className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full text-[9px] font-bold text-white"
-        style={{ backgroundColor: organization.icon?.background ?? T.textSecondary }}
-      >
-        {organization.icon ? (
-          <img
-            src={organization.icon.src}
-            alt=""
-            aria-hidden="true"
-            className="aspect-square object-contain"
-            style={{ width: `${organization.icon.scale}%`, height: `${organization.icon.scale}%` }}
-          />
-        ) : monogram}
-      </span>
+      <OrganizationBadge organization={organization} size={28} scope="admin" />
       <span className="truncate text-[12.5px]" style={{ color: T.text }}>
         {organization.name}
       </span>

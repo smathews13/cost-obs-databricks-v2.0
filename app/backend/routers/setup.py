@@ -2171,23 +2171,20 @@ async def get_workspace_filter() -> dict:
     from backend.workspace_filter import (
         get_configured_workspace_ids,
         uses_migrated_workspace_policy,
+        validate_workspace_policy,
     )
 
     if uses_migrated_workspace_policy() or os.getenv("COST_OBS_WORKSPACES", "").strip():
         return {"workspace_ids": await asyncio.to_thread(get_configured_workspace_ids)}
-    settings_path = os.path.join(SETTINGS_DIR, "workspace_filter.json")
-    import re as _re
     try:
-        with open(settings_path) as f:
-            data = json.load(f)
-        ids = [str(i) for i in data.get("workspace_ids", []) if _re.match(r'^[a-zA-Z0-9_\-\.]+$', str(i))]
-        return {"workspace_ids": ids}
-    except (FileNotFoundError, json.JSONDecodeError):
+        with open(os.path.join(SETTINGS_DIR, "workspace_filter.json")) as handle:
+            return {"workspace_ids": validate_workspace_policy(json.load(handle))}
+    except FileNotFoundError:
         pass
-
-    # The file is missing until startup restores it from Delta (it's wiped on deploy).
+    except (OSError, ValueError) as exc:
+        raise HTTPException(503, "The saved workspace scope could not be verified.") from exc
     try:
-        return {"workspace_ids": await asyncio.to_thread(_read_saved_workspace_ids)}
+        return {"workspace_ids": await asyncio.to_thread(_read_saved_workspace_ids, strict=True)}
     except Exception as e:
         logger.warning("workspace-filter: could not read saved pool: %s", e)
         raise HTTPException(status_code=503, detail=_pool_read_error_detail(e))
@@ -2219,20 +2216,31 @@ def restore_workspace_filter_from_delta() -> None:
     and writes it back to the file so workspace_filter.py can read it normally.
     Safe to call when the table doesn't exist yet (first deploy).
     """
-    settings_path = os.path.join(SETTINGS_DIR, "workspace_filter.json")
-    if os.path.exists(settings_path):
+    from backend.workspace_filter import uses_migrated_workspace_policy
+    if uses_migrated_workspace_policy() or os.getenv("COST_OBS_WORKSPACES", "").strip():
         return
-    try:
-        ids = _read_saved_workspace_ids()
-        if ids:
-            os.makedirs(SETTINGS_DIR, exist_ok=True)
-            with open(settings_path, "w") as f:
-                json.dump({"workspace_ids": ids}, f)
-            logger.info("Workspace filter restored from Delta: %d workspace(s)", len(ids))
-        else:
-            logger.info("No workspace filter saved in Delta — showing all workspaces")
-    except Exception as e:
-        logger.warning("Workspace filter restore from Delta failed (non-fatal): %s", e)
+    _persist_workspace_scope(None)
+
+
+def _persist_workspace_scope(ids: list[str] | None) -> None:
+    """Serialize workers. None restores from Delta; [] explicitly clears."""
+    import fcntl
+    import tempfile
+
+    os.makedirs(SETTINGS_DIR, exist_ok=True)
+    path = os.path.join(SETTINGS_DIR, "workspace_filter.json")
+    with open(path + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if ids is None and os.path.exists(path):
+            return
+        policy = _read_saved_workspace_ids(strict=True) if ids is None else ids
+        with tempfile.TemporaryDirectory(dir=SETTINGS_DIR) as stage:
+            staged = os.path.join(stage, "policy")
+            with open(staged, "w") as handle:
+                json.dump({"workspace_ids": policy}, handle)
+            if ids is not None:
+                _write_saved_workspace_ids(ids)
+            os.replace(staged, path)
 
 
 @router.post("/save-workspace-filter")
@@ -2242,7 +2250,6 @@ async def save_workspace_filter(request: Request) -> dict:
     An empty list means all workspaces and clears the saved pool. Admins can change
     the pool at any time; every save replaces the previous one.
     """
-    import re as _re
     import time as _time
     t0 = _time.monotonic()
 
@@ -2258,6 +2265,13 @@ async def save_workspace_filter(request: Request) -> dict:
     body = await request.json()
     from backend.workspace_filter import uses_migrated_workspace_policy, validate_workspace_policy
 
+    if os.getenv("COST_OBS_WORKSPACES", "").strip():
+        raise HTTPException(409, "The workspace scope is managed by the deployment configuration.")
+    try:
+        ids = validate_workspace_policy(body)
+    except ValueError as exc:
+        raise HTTPException(400, "A valid workspace ID list is required.") from exc
+
     try:
         previous = await asyncio.to_thread(workspace_filter.get_configured_workspace_ids)
     except (HTTPException, OSError, ValueError, TypeError, AttributeError):
@@ -2267,12 +2281,6 @@ async def save_workspace_filter(request: Request) -> dict:
     if uses_migrated_workspace_policy():
         from backend.db import lb_patch_config
 
-        if os.getenv("COST_OBS_WORKSPACES", "").strip():
-            raise HTTPException(409, "The workspace scope is managed by the deployment configuration.")
-        try:
-            ids = validate_workspace_policy({"workspace_ids": body.get("workspace_ids")})
-        except ValueError as exc:
-            raise HTTPException(400, "A valid workspace ID list is required.") from exc
         policy = {"workspace_ids": ids}
         try:
             await asyncio.to_thread(lb_patch_config, "workspace_filter", policy, policy)
@@ -2284,33 +2292,13 @@ async def save_workspace_filter(request: Request) -> dict:
         # so a file or a separate write cannot cause contradictory scope.
         return {"saved": ids}
 
-    raw_ids: list = body.get("workspace_ids", [])
-    valid_ids = [str(i) for i in raw_ids if _re.fullmatch(r'^[a-zA-Z0-9_\-\.]+$', str(i))]
-    logger.info("save-workspace-filter: validated %d/%d ids (%.1fms)", len(valid_ids), len(raw_ids), (_time.monotonic() - t0) * 1000)
-
-    # Write to file (fast path for running workers)
-    settings_path = os.path.join(SETTINGS_DIR, "workspace_filter.json")
     try:
-        os.makedirs(SETTINGS_DIR, exist_ok=True)
-        with open(settings_path, "w") as f:
-            json.dump({"workspace_ids": valid_ids}, f)
-        elapsed_ms = (_time.monotonic() - t0) * 1000
-        logger.info("save-workspace-filter: wrote local policy in %.1fms", elapsed_ms)
-    except Exception as e:
-        elapsed_ms = (_time.monotonic() - t0) * 1000
-        logger.error("save-workspace-filter: write failed after %.1fms — path=%s error=%s", elapsed_ms, settings_path, e)
-        raise HTTPException(status_code=500, detail=f"Failed to persist workspace filter: {e}")
+        await asyncio.to_thread(_persist_workspace_scope, ids)
+    except Exception as exc:
+        logger.warning("Workspace scope save failed (%s)", type(exc).__name__)
+        raise HTTPException(503, "Workspace scope save could not be confirmed. Retry the save.") from exc
 
-    # Write to Delta (survives redeploys — restored to file on next startup)
-    try:
-        await asyncio.to_thread(_write_saved_workspace_ids, valid_ids)
-        storage = "file_and_delta"
-        logger.info("save-workspace-filter: persisted to Delta in %.1fms", (_time.monotonic() - t0) * 1000)
-    except Exception as e:
-        storage = "file_only"
-        logger.warning("save-workspace-filter: Delta write failed (%s)", type(e).__name__)
-
-    access_audit.scope_saved(user_email, previous, valid_ids, storage)
+    access_audit.scope_saved(user_email, previous, ids, "file_and_delta")
 
     # Cache keys carry the pool (workspace_filter.pool_cache_tag), so other workers
     # stop serving the old scope on their own; this drops this worker's entries and
@@ -2322,7 +2310,7 @@ async def save_workspace_filter(request: Request) -> dict:
     except Exception as e:
         logger.warning("save-workspace-filter: cache clear failed (non-fatal): %s", e)
 
-    return {"saved": valid_ids}
+    return {"saved": ids}
 
 
 def _record_drop_in_refresh_log() -> None:

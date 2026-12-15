@@ -26,6 +26,7 @@ from backend.routers import (
     aws_actual,
     azure_actual,
     billing,
+    branding,
     conversational,
     dbsql,
     debug,
@@ -946,6 +947,7 @@ app.include_router(ai_gateway.router, prefix="/api/ai-gateway", tags=["ai-gatewa
 if _has_budget and budget is not None:
     app.include_router(budget.router, prefix="/api/budget", tags=["budget"])
 app.include_router(user.router, prefix="/api/user", tags=["user"])
+app.include_router(branding.user_router, prefix="/api/user", tags=["user"])
 app.include_router(billing.router, prefix="/api/billing", tags=["billing"])
 app.include_router(setup.router, prefix="/api/setup", tags=["setup"])
 app.include_router(aiml.router, prefix="/api/aiml", tags=["aiml"])
@@ -958,6 +960,7 @@ app.include_router(dbsql.router, prefix="/api/dbsql", tags=["dbsql"])
 app.include_router(permissions.router, prefix="/api/permissions", tags=["permissions"])
 app.include_router(settings.router, prefix="/api/settings", tags=["settings"])
 app.include_router(usage_tracking.router, prefix="/api/settings", tags=["settings"])
+app.include_router(branding.settings_router, prefix="/api/settings", tags=["settings"])
 app.include_router(users_groups.router, prefix="/api/users-groups", tags=["users-groups"])
 app.include_router(warehouse_health.router, prefix="/api/sql/warehouse-health", tags=["warehouse-health"])
 app.include_router(genie_cost.router, prefix="/api/genie-cost", tags=["genie-cost"])

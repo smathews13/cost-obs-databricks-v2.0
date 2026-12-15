@@ -37,7 +37,7 @@ the `app/` directory manually for the first install.
 Use the sole deployment guide:
 [Cost Observability v2.1 Deployment](docs/DEPLOYMENT_V2.1.md).
 
-### Access and recovery changes — 2026-12-14
+### Access and recovery — updated 2026-12-15
 
 Before upgrading, confirm an Admin can sign in and assign Consumer or Admin
 to each approved viewer. App `CAN_USE` alone permits launch, not report access.
@@ -51,13 +51,25 @@ Dashboard filters do not restrict a viewer to their own workspaces.
   audit. An authorized operator applies the grants and assigns warehouse
   `CAN USE` separately. Restarting the app does not grant access.
 - Review `cost_obs.access_change` in application logs for role and workspace
-  scope changes and denied writes. Events use aliases rather than raw IDs.
+  scope changes and denied writes. For the initial owner, check the setup
+  job output. A committed owner assignment produces one masked event.
+  Rerunning setup with an existing administrator does not create another.
+- An empty workspace list explicitly selects **all workspaces**. Invalid
+  lists are rejected. If the app cannot verify the saved scope, reports
+  stop rather than showing the whole account. If a save fails, retry and
+  confirm the selected workspaces in Settings. Deployments configured with
+  `COST_OBS_WORKSPACES` must change the list in deployment configuration.
 - Reports are hidden during a transient access-check failure. A successful
   retry keeps the active tab and drafts; denial clears the session. Report
   errors preserve known status codes so unsupported shared data is not
   mistaken for a query failure.
 
 ### Receiving updates from Git
+
+**December 15 update:** The initial-owner audit change is in the setup job.
+To update that job, redeploy the bundle and run `cost_obs_setup` using your
+existing target and configuration. This does not backfill historical events.
+The report, workspace and branding changes are in the app.
 
 After the bundle install, you can pull new releases from this repository with Deploy from Git instead of rerunning the bundle. Updates from Git replace the app code only; when release notes say the bundle or the setup job changed, rerun `databricks bundle deploy` and `databricks bundle run cost_obs_setup` with the same target instead.
 
@@ -75,6 +87,22 @@ To update, click the arrow next to **Deploy**, choose **Deploy using a different
 
 What carries over to a Git update: the warehouse and Lakebase bindings belong to the app, so they stay. The catalog and schema the bundle set are saved to Lakebase when the app starts, and the app reads them from there when the repository's `app/app.yaml` does not set them. The Lakebase endpoint is looked up from the binding, and the setup job is found by name. Start the bundle-installed app at least once on this release before the first Git update.
 
+## Your organization's name and logo
+
+Nothing customer-specific ships in this repository. Databricks is the only
+built-in organization; people from any other email domain show with an
+initials badge until an admin sets their organization up, once:
+
+- **Settings > Branding**: add your email domain with your organization's name
+  and an optional short mark (1 to 4 characters), and save. Then choose
+  **Upload logo** on that row.
+- Logos are PNG, JPEG or WebP up to 256 KB. SVG is not accepted, because an SVG
+  can carry script and these images are shown to everyone who opens the app.
+
+Organizations are stored in the `app_branding_organizations` table in the app's
+catalog and schema, so every update from Git keeps them. Branding is display
+only: it never grants access or changes report scope.
+
 ## Product coverage
 
 - Databricks spend by product, SKU, workspace, user, job, pipeline, and app
@@ -90,6 +118,7 @@ What carries over to a Git update: the warehouse and Lakebase bindings belong to
 
 - [Pre-deployment checklist](docs/PRE_DEPLOYMENT_CHECKLIST.md)
 - [Permissions and identities](docs/PERMISSIONS.md)
+- [Access controls and audit events](docs/ACCESS_HARDENING.md)
 - [Post-deploy smoke check](docs/post-deploy-smoke-check.md)
 - [Support runbook](docs/support-runbook.md)
 - [v1 to v2 migration](docs/MIGRATION_V1_TO_V2.md)

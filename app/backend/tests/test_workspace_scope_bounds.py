@@ -115,6 +115,23 @@ async def test_cached_explicit_selection_cannot_outlive_a_workspace_restriction(
     assert list(cache.values()) == ["AND CAST(u.workspace_id AS STRING) IN ('222')", "AND 1 = 0"]
 
 
+def test_fresh_install_restores_scope_before_serving_reports(monkeypatch, tmp_path):
+    from backend.routers import setup
+
+    monkeypatch.setenv("DATABRICKS_APP_NAME", "cost-test")
+    monkeypatch.delenv("COST_OBS_DEPLOYMENT_MODE", raising=False)
+    monkeypatch.delenv("COST_OBS_WORKSPACES", raising=False)
+    monkeypatch.setattr(setup, "SETTINGS_DIR", str(tmp_path))
+    path = tmp_path / "workspace_filter.json"
+    monkeypatch.setattr(wf, "_SETTINGS_FILE", str(path))
+    monkeypatch.setattr(setup, "_read_saved_workspace_ids", lambda *, strict: ["111"] if strict else [])
+    assert wf.build_ws_filter_clause(id_list=["999"]) == "AND 1 = 0"
+    path.write_text('{"workspace_ids": ["bad id"]}')
+    with pytest.raises(HTTPException) as error:
+        wf.get_configured_workspace_ids()
+    assert error.value.status_code == 503
+
+
 def test_upgrade_enforces_migrated_workspace_policy(monkeypatch, tmp_path):
     monkeypatch.setenv("COST_OBS_DEPLOYMENT_MODE", "migrate")
     monkeypatch.delenv("COST_OBS_WORKSPACES", raising=False)

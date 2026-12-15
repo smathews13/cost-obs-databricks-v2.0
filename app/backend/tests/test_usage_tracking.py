@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from backend import usage_tracking
 
 DB = {"X-Forwarded-Email": "sam.mathews@databricks.com"}
-CUSTOMER = {"X-Forwarded-Email": "analyst@take2.example"}
+CUSTOMER = {"X-Forwarded-Email": "analyst@customer.example"}
 
 
 def _client(monkeypatch):

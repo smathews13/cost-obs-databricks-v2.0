@@ -10,7 +10,8 @@ import {
   Slack,
 } from "lucide-react";
 import { FloatingMenu } from "@/components/ui/FloatingMenu";
-import { DEFAULT_DOMAIN_ICON, domainIconForEmail } from "@/utils/domainIcons";
+import { OrganizationBadge } from "@/components/OrganizationBadge";
+import { useMyOrganization } from "@/utils/organizations";
 
 interface UserMenuProps {
   name: string;
@@ -105,11 +106,8 @@ export function UserMenu({ name, email, isAdmin, workspaceHost }: UserMenuProps)
   const hoverCloseTimerRef = useRef<number | null>(null);
   const baseUrl = useMemo(() => workspaceBaseUrl(workspaceHost), [workspaceHost]);
   const displayName = useMemo(() => readableUserName(name, email), [name, email]);
-  const preferredIcon = useMemo(() => domainIconForEmail(email), [email]);
-  // Customer logos are not published to the public mirror; fall back when one is missing.
-  const [failedIconSrc, setFailedIconSrc] = useState<string | null>(null);
-  const domainIcon = failedIconSrc === preferredIcon.src ? DEFAULT_DOMAIN_ICON : preferredIcon;
-  const onIconError = useCallback(() => setFailedIconSrc(preferredIcon.src), [preferredIcon.src]);
+  // Admins set organization names and logos in Settings > Branding; unknown domains show initials.
+  const organization = useMyOrganization(email);
 
   const closeMenu = useCallback((returnFocus = true) => {
     setOpen(false);
@@ -286,19 +284,7 @@ export function UserMenu({ name, email, isAdmin, workspaceHost }: UserMenuProps)
         }}
         className={`rail-user-trigger rail-control-border flex h-[28px] min-w-0 items-center gap-0 rounded-[7px] border px-[3px] text-[11.5px] font-medium text-[#E9EFED] transition-[background-color,border-color,box-shadow] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF3621]/35 focus-visible:ring-offset-1 focus-visible:ring-offset-[#1B3139] min-[900px]:gap-[7px] min-[900px]:pl-[3px] min-[900px]:pr-[8px] ${open ? "bg-[#294A56] shadow-[0_1px_3px_rgba(4,18,23,.28),inset_0_1px_0_rgba(117,157,170,.12)]" : "bg-white/[.07] hover:bg-[#243F49]"}`}
       >
-        <span
-          data-testid="user-menu-domain-icon"
-          className="flex h-[20px] w-[20px] items-center justify-center overflow-hidden rounded-full"
-        >
-          <img
-            src={domainIcon.src}
-            onError={onIconError}
-            alt=""
-            aria-hidden="true"
-            className="aspect-square object-contain"
-            style={{ width: `${domainIcon.scale}%`, height: `${domainIcon.scale}%` }}
-          />
-        </span>
+        <OrganizationBadge organization={organization} size={20} scope="self" testId="user-menu-domain-icon" />
         <span className="hidden max-w-[88px] truncate min-[900px]:block min-[1280px]:max-w-[160px] min-[1536px]:max-w-[220px]">{email}</span>
         <ChevronDown size={12} strokeWidth={2} className={`hidden shrink-0 text-[#B8CCD2] transition-transform min-[900px]:block ${open ? "rotate-180" : ""}`} aria-hidden="true" />
       </button>
@@ -311,20 +297,7 @@ export function UserMenu({ name, email, isAdmin, workspaceHost }: UserMenuProps)
           className="user-menu-panel animate-fade-in absolute right-0 top-full z-50 mt-[8px] w-[300px] rounded-[10px] border border-[#E4E2DD] bg-white p-[8px] text-[#1B3139] shadow-[0_8px_28px_rgba(11,32,38,.16)]"
         >
           <div className="flex items-center gap-[10px] px-[8px] py-[7px]">
-            <span
-              data-testid="user-menu-expanded-domain-icon"
-              className="flex h-[36px] w-[36px] shrink-0 items-center justify-center overflow-hidden rounded-full"
-              style={{ backgroundColor: domainIcon.background }}
-            >
-              <img
-                src={domainIcon.src}
-                onError={onIconError}
-                alt=""
-                aria-hidden="true"
-                className="aspect-square object-contain"
-                style={{ width: `${domainIcon.scale}%`, height: `${domainIcon.scale}%` }}
-              />
-            </span>
+            <OrganizationBadge organization={organization} size={36} scope="self" testId="user-menu-expanded-domain-icon" />
             <span className="min-w-0 flex-1">
               <span className="user-menu-name block truncate text-[13.5px] font-semibold text-[#1B3139]">{displayName}</span>
               <span className="user-menu-secondary block truncate text-[11.5px] text-[#618794]">{email}</span>

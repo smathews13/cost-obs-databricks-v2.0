@@ -92,11 +92,19 @@ def _load_configured_workspace_ids() -> list[str]:
             logger.warning("Unable to verify the migrated workspace policy: %s", exc)
             raise HTTPException(503, "The migrated workspace scope could not be verified.") from exc
     try:
+        if not os.path.exists(_SETTINGS_FILE):
+            if not os.getenv("DATABRICKS_APP_NAME", "").strip():
+                return []
+            # A request may arrive before startup restores the ephemeral file.
+            from backend.routers.setup import restore_workspace_filter_from_delta
+
+            restore_workspace_filter_from_delta()
         with open(_SETTINGS_FILE) as f:
-            data = json.load(f)
-        return [str(i) for i in data.get("workspace_ids", []) if _is_safe_id(str(i))]
-    except (FileNotFoundError, json.JSONDecodeError):
-        return []
+            return validate_workspace_policy(json.load(f))
+    except Exception as exc:
+        from fastapi import HTTPException
+
+        raise HTTPException(503, "The saved workspace scope could not be verified.") from exc
 
 
 def build_ws_filter_clause(

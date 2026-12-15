@@ -76,19 +76,35 @@ def test_denied_writes_do_not_log_request_content(client, caplog, monkeypatch, p
     assert event(caplog)["outcome"] == "denied"
 
 
-@pytest.mark.parametrize("storage", ["lakebase", "file_and_delta", "file_only"])
-def test_scope_clearing_records_all_and_partial_persistence(client, caplog, monkeypatch, tmp_path, storage):
+@pytest.mark.parametrize("storage", ["lakebase", "file_and_delta", "delta_failed"])
+def test_scope_clearing_requires_durable_persistence(client, caplog, monkeypatch, tmp_path, storage):
     monkeypatch.setattr(setup, "SETTINGS_DIR", str(tmp_path))
     monkeypatch.setattr(workspace_filter, "uses_migrated_workspace_policy", lambda: storage == "lakebase")
     monkeypatch.setattr(db, "lb_patch_config", Mock())
     monkeypatch.setattr(db, "delta_cache_invalidate", Mock())
-    failure = RuntimeError("PRIVATE SQL") if storage == "file_only" else None
+    path = tmp_path / "workspace_filter.json"
+    previous = '{"workspace_ids":["987654321"]}'
+    path.write_text(previous)
+    failure = RuntimeError("PRIVATE SQL") if storage == "delta_failed" else None
     monkeypatch.setattr(setup, "_write_saved_workspace_ids", Mock(side_effect=failure))
-    assert client.post(SCOPE, json={"workspace_ids": []}).status_code == 200
+    response = client.post(SCOPE, json={"workspace_ids": []})
     data = event(caplog)
+    if failure:
+        assert response.status_code == 503 and data["outcome"] == "failed"
+        assert path.read_text() == previous
+        return
+    assert response.status_code == 200
     assert data["storage"] == storage and data["before"]["mode"] == "selected"
     assert data["after"] == {"mode": "all", "workspaces": []}
-    assert data["outcome"] == ("partial" if failure else "saved")
+    assert data["outcome"] == "saved"
+
+
+@pytest.mark.parametrize("body", [{}, {"workspace_ids": "111"}, {"workspace_ids": ["invalid id"]}])
+def test_invalid_scope_never_clears_saved_pool(client, monkeypatch, body):
+    write = Mock()
+    monkeypatch.setattr(setup, "_persist_workspace_scope", write)
+    assert client.post(SCOPE, json=body).status_code == 400
+    write.assert_not_called()
 
 
 def test_scope_repair_marks_unavailable_prior_scope_unknown(client, caplog, monkeypatch):

@@ -176,17 +176,16 @@ describe("SettingsPermissions — grant bundle", () => {
 describe("SettingsPermissions — access grid", () => {
   it("shows each user's organization from the email domain", async () => {
     mockApis(SP_AUTH_STATUS, undefined, {
-      admins: ["admin@databricks.com", "leader@take2games.com"],
-      consumers: ["player@2k.com", "builder@zynga.com", "james@demonware.net"],
+      admins: ["admin@databricks.com", "leader@example.com"],
+      consumers: ["player@studio.example", "builder@games.example.org"],
     });
     renderPermissions();
 
     for (const organization of [
       "Databricks",
-      "take2games.com",
-      "2k.com",
-      "zynga.com",
-      "demonware.net",
+      "example.com",
+      "studio.example",
+      "games.example.org",
     ]) {
       expect(await screen.findByText(organization)).toBeVisible();
     }

@@ -11,7 +11,7 @@ import {
 import { useToast } from "./settings/toast";
 import {
   GeneralSection, DashboardTabsSection, AlertsSection, DataTablesSection,
-  AccessSection, ResourcesSection, ExperimentalSection,
+  AccessSection, BrandingSection, ResourcesSection, ExperimentalSection,
 } from "./settings/sections";
 import {
   DASHBOARD_TAB_ORDER, DEFAULT_APP_SETTINGS, DEFAULT_VISIBILITY,
@@ -23,8 +23,8 @@ import { APP_VERSION } from "@/theme";
 
 export type { AppSettings, TabVisibility } from "./settings/appSettings";
 
-type NavKey = "general" | "tabs" | "alerts" | "data" | "scope" | "access" | "resources" | "experimental";
-const ADMIN_SECTIONS: NavKey[] = ["alerts", "data", "scope", "access", "experimental"];
+type NavKey = "general" | "tabs" | "alerts" | "data" | "scope" | "access" | "branding" | "resources" | "experimental";
+const ADMIN_SECTIONS: NavKey[] = ["alerts", "data", "scope", "access", "branding", "experimental"];
 type Overlay = "setup" | "debugger" | "accuracy" | null;
 
 export interface SettingsCapabilities {
@@ -325,6 +325,7 @@ function SettingsShell({ onClose, onTabVisibilityChange, onSettingsChange, tabVi
     { key: "scope", label: "Workspace scope", admin: true },
     { key: "alerts", label: "Alerts & notifications", admin: true },
     { key: "access", label: "Access", admin: true },
+    { key: "branding", label: "Branding", admin: true },
     { key: "resources", label: "Resources" },
     { key: "experimental", label: "Experimental", admin: true },
   ];
@@ -401,6 +402,7 @@ function SettingsShell({ onClose, onTabVisibilityChange, onSettingsChange, tabVi
               {!overlay && nav === "data" && <DataTablesSection localSettings={localSettings} updateSetting={updateSetting} caps={caps} />}
               {!overlay && nav === "scope" && isAdmin && <WorkspaceScopeSection />}
               {!overlay && nav === "access" && <AccessSection />}
+              {!overlay && nav === "branding" && isAdmin && <BrandingSection />}
               {!overlay && nav === "resources" && <ResourcesSection />}
               {!overlay && nav === "experimental" && <ExperimentalSection localSettings={localSettings} updateSetting={updateSetting} />}
             </div>

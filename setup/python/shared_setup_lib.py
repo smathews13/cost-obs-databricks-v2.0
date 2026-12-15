@@ -22,6 +22,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Generator
+from uuid import uuid4
 
 import psycopg
 from databricks.sdk import WorkspaceClient
@@ -696,7 +697,7 @@ def _ensure_endpoint_scale_to_zero() -> None:
         print(f"[bootstrap_lakebase] WARNING: could not set scale-to-zero: {e}")
 
 
-def _ensure_initial_owner(conn: psycopg.Connection) -> str:
+def _ensure_initial_owner(conn: psycopg.Connection) -> tuple[str, bool]:
     """Atomically bind a fresh install to the bundle installer."""
 
     installer = os.environ.get("INSTALLER_EMAIL", "").strip().lower()
@@ -715,8 +716,7 @@ def _ensure_initial_owner(conn: psycopg.Connection) -> str:
         existing = cur.fetchone()
         if existing:
             owner = str(existing[0]).strip().lower()
-            print(f"[bootstrap_lakebase] Initial owner already configured: {owner}")
-            return owner
+            return owner, False
         cur.execute(
             """
             INSERT INTO user_permissions
@@ -730,8 +730,7 @@ def _ensure_initial_owner(conn: psycopg.Connection) -> str:
             """,
             (installer, installer),
         )
-    print(f"[bootstrap_lakebase] Bound initial owner to installer: {installer}")
-    return installer
+    return installer, True
 
 
 def bootstrap_lakebase() -> None:
@@ -797,23 +796,26 @@ def bootstrap_lakebase() -> None:
         _run_migration_file(conn, _INITIAL_SCHEMA_SQL)
         _grant_pg_objects_to_roles(conn, schema, _PG_STATE_TABLES, grant_roles)
 
-        if _is_step_done(conn, "bootstrap_lakebase"):
-            owner = _ensure_initial_owner(conn)
-            print(
-                "[bootstrap_lakebase] Already complete — grants and initial owner "
-                f"refreshed ({owner}), skipping remaining steps."
-            )
-            return
+        owner, created = _ensure_initial_owner(conn)
+        if not _is_step_done(conn, "bootstrap_lakebase"):
+            _mark_step_done(conn, "bootstrap_lakebase", {
+                "catalog": catalog,
+                "schema": schema,
+                "sp_uuid": oauth_role,
+                "current_role": current_role,
+                "initial_owner": owner,
+            })
 
-        owner = _ensure_initial_owner(conn)
-        _mark_step_done(conn, "bootstrap_lakebase", {
-            "catalog": catalog,
-            "schema": schema,
-            "sp_uuid": oauth_role,
-            "current_role": current_role,
-            "initial_owner": owner,
-        })
-        print("[bootstrap_lakebase] Complete.")
+    # pg_conn commits on successful exit. The separate setup job has no app
+    # masking key; use the same generic fallback as the runtime audit logger.
+    if created:
+        print(json.dumps({
+            "event": "cost_obs.access_change", "version": 1, "id": uuid4().hex,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "action": "bootstrap_admin", "actor": "masked", "outcome": "saved",
+            "storage": "lakebase", "changes": [{"subject": "masked", "from": None, "to": "owner"}],
+        }))
+    print("[bootstrap_lakebase] Complete.")
 
 
 _GENIE_SPACE_NAME = "cost-obs"

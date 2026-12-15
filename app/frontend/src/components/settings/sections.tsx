@@ -4,6 +4,7 @@ import type { AppSettings, TabVisibility, SettingsCapabilities } from "../Settin
 import { SettingsConfig } from "./SettingsConfig";
 import type { AppConfigInfo } from "./SettingsConfig";
 import { SettingsPermissions } from "./SettingsPermissions";
+import { SettingsBranding } from "./SettingsBranding";
 import { SettingsResources } from "./SettingsResources";
 import {
   SectionTitle, Group, Row, Toggle, Select, TextInput, UnitInput, Badge, MonoChip,
@@ -358,6 +359,15 @@ export function AccessSection() {
     <div>
       <SectionTitle title="Access" subtitle="System-table readiness, who can administer the app, and how it authenticates." />
       <SettingsPermissions />
+    </div>
+  );
+}
+
+export function BrandingSection() {
+  return (
+    <div>
+      <SectionTitle title="Branding" subtitle="Your organization's name and logo, by email domain." />
+      <SettingsBranding />
     </div>
   );
 }
