@@ -13,6 +13,8 @@ warehouse-efficiency, Databricks Apps, Genie, and Unity Gateway views.
 
 ## Current architecture
 
+![v2 request and refresh paths: FastAPI reads Lakebase by default, a SQL warehouse builds gold tables and handles fallback, and Ask Genie uses the signed-in user](docs/images/architecture.svg)
+
 - A SQL warehouse builds and refreshes 25+ governed gold tables from Unity
   Catalog system tables.
 - Lakebase stores application state and serves copied gold aggregates by
@@ -28,6 +30,28 @@ warehouse-efficiency, Databricks Apps, Genie, and Unity Gateway views.
 See [Architecture](docs/cost-obs-architecture-v2.md) for data flow, identity
 boundaries, serving modes, and source behavior.
 
+## Explore spend
+
+These previews use the v2 React components with synthetic data, not a live workspace.
+For installation instructions, skip to [Deployment](#deployment).
+
+**Check the scope.** Compare total spend, DBUs and daily average across the
+selected workspaces before drilling into a particular workload.
+
+![Spend summary for six example workspaces over 45 days](docs/images/kpi.png)
+
+**Find the spike.** The calendar highlights the largest day-over-day changes.
+Switch to Table for the dollar amounts, then filter to the affected dates
+and compare workspaces.
+
+![Spend calendar showing a 31% increase on December 10 followed by a 19% decrease](docs/images/calendar.png)
+
+**Separate charged and free-tier Genie usage.** In this example, $4,500 of
+the $6,000 total was charged. Compare Genie Code, Genie One and Genie Agents,
+then open Workspaces or Spaces to see where usage originated.
+
+![Genie overview with charged and free-tier spend by product across three workspaces](docs/images/genie.png)
+
 ## Deployment
 
 Customer fresh installs and v1 upgrades are supported **only through the
@@ -37,7 +61,7 @@ the `app/` directory manually for the first install.
 Use the sole deployment guide:
 [Cost Observability v2.1 Deployment](docs/DEPLOYMENT_V2.1.md).
 
-### Access and recovery — updated 2026-12-15
+### Access and recovery — updated 2026-12-16
 
 Before upgrading, confirm an Admin can sign in and assign Consumer or Admin
 to each approved viewer. App `CAN_USE` alone permits launch, not report access.
@@ -133,6 +157,19 @@ Historical design decisions are records, not operating instructions:
 [v2.1 design record](docs/V2.1_SPEC.md).
 
 ## Data collection
+
+Every HTTP request reaching the application produces a `cost_obs.api_access`
+completion event in the application logs, including undocumented routes,
+health checks, preflight, denials and failures. Match `X-Request-ID` to the
+event's `request_id` and any related `cost_obs.access_change` events. The
+events contain route templates and masked actors, not raw URLs, headers,
+request bodies or SQL.
+
+For optional OTLP/HTTP export of access logs, metrics and traces, set
+`OTEL_EXPORTER_OTLP_ENDPOINT` to an approved HTTPS collector base URL and
+redeploy. Keep `OTEL_EXPORTER_OTLP_HEADERS` in secret management. See
+[audit coverage and verification](docs/ACCESS_HARDENING.md#http-access-and-opentelemetry).
+Local audit logging is independent of trace sampling and product analytics.
 
 Optional usage telemetry is off by default. A Databricks employee can enable it
 in **Settings → Experimental**. Set `DBDEMOS_TRACKER_DISABLED=1` to force it off.

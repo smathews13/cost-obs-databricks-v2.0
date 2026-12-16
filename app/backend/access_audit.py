@@ -4,11 +4,13 @@ import hmac
 import json
 import logging
 import os
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from uuid import uuid4
 
 logger = logging.getLogger("cost_obs.access_audit")
 logger.setLevel(logging.INFO)
+request_id = ContextVar("cost_obs_request_id", default="-")
 
 POST_ACTIONS = {
     "/api/settings/user-permissions": "roles",
@@ -29,6 +31,7 @@ def record(action: str, actor: str, outcome: str, **details) -> None:
     event = {
         "event": "cost_obs.access_change", "version": 1, "id": uuid4().hex,
         "timestamp": datetime.now(UTC).isoformat(), "action": action, "outcome": outcome,
+        "request_id": request_id.get(),
         "actor": _alias("user", actor.strip().lower()) if actor else "unverified",
         **details,
     }

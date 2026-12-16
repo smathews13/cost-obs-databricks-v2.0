@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="658" viewBox="0 0 1200 658" font-family="Arial, Helvetica, sans-serif">
+<title>Cost Observability: request and data flow</title>
+<rect width="1200" height="658" fill="#f6f9fa" rx="18"/>
+<path d="M0 18Q0 0 18 0H1182Q1200 0 1200 18V90H0Z" fill="#112e3b"/>
+<text x="35" y="38" fill="#8ae1cf" font-weight="700" font-size="16">COST OBSERVABILITY    /    V2.1</text>
+<text x="34" y="72" fill="white" font-weight="700" font-size="28">Lakebase serving with warehouse fallback</text>
+<path d="M851 30h37" stroke="#ffffff" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="902" y="36" fill="white" font-weight="400" font-size="17">Request</text>
+<path d="M851 60h37" stroke="#8ae1cf" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 7"/>
+<text x="902" y="66" fill="white" font-weight="400" font-size="17">Data refresh</text>
+<rect x="34" y="122" width="332" height="158" rx="13" fill="white" stroke="#c7d6dc" stroke-width="1.5"/>
+<g transform="translate(56 142)">
+<path d="M0 2H26V21H0ZM0 8H26M6 16V13M13 16V11M20 16V14" stroke="#cf321f" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+</g>
+<text x="96" y="161" fill="#cf321f" font-weight="700" font-size="15">DATABRICKS APPS</text>
+<text x="56" y="200" fill="#122f3c" font-weight="700" font-size="24">React dashboard</text>
+<text x="56" y="232" fill="#466270" font-weight="400" font-size="18">Authenticated user session</text>
+<text x="56" y="257" fill="#466270" font-weight="400" font-size="18">Date and workspace filters</text>
+<rect x="434" y="122" width="332" height="158" rx="13" fill="white" stroke="#c7d6dc" stroke-width="1.5"/>
+<g transform="translate(456 142)">
+<path d="M13 0L25 5V12Q24 21 13 26Q2 21 1 12V5ZM7 12L11 16L19 8" stroke="#cf321f" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+</g>
+<text x="496" y="161" fill="#cf321f" font-weight="700" font-size="15">APPLICATION</text>
+<text x="456" y="200" fill="#122f3c" font-weight="700" font-size="24">FastAPI</text>
+<text x="456" y="232" fill="#466270" font-weight="400" font-size="18">App roles and report scope</text>
+<text x="456" y="257" fill="#466270" font-weight="400" font-size="18">Consumer response masking</text>
+<rect x="834" y="122" width="332" height="158" rx="13" fill="white" stroke="#c7d6dc" stroke-width="1.5"/>
+<g transform="translate(856 142)">
+<path d="M1 2H25V19H14L7 25V19H1ZM7 9H19M7 14H14" stroke="#cf321f" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+</g>
+<text x="896" y="161" fill="#cf321f" font-weight="700" font-size="15">OPTIONAL · USER IDENTITY</text>
+<text x="856" y="200" fill="#122f3c" font-weight="700" font-size="24">Ask Genie</text>
+<text x="856" y="232" fill="#466270" font-weight="400" font-size="18">Delegated user permissions</text>
+<text x="856" y="257" fill="#466270" font-weight="400" font-size="18">Configured Genie space</text>
+<path d="M366 201H430" stroke="#122f3c" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M422 194l8 7 -8 7" stroke="#122f3c" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M766 201H830" stroke="#122f3c" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M822 194l8 7 -8 7" stroke="#122f3c" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<rect x="34" y="390" width="332" height="158" rx="13" fill="white" stroke="#c7d6dc" stroke-width="1.5"/>
+<g transform="translate(56 410)">
+<path d="M0 6L13 0L26 6L13 12ZM0 13L13 19L26 13M0 20L13 26L26 20" stroke="#007469" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+</g>
+<text x="96" y="429" fill="#007469" font-weight="700" font-size="15">GOVERNED INPUTS</text>
+<text x="56" y="468" fill="#122f3c" font-weight="700" font-size="24">Unity Catalog</text>
+<text x="56" y="500" fill="#466270" font-weight="400" font-size="18">Billing, compute and queries</text>
+<text x="56" y="525" fill="#466270" font-weight="400" font-size="18">Optional cloud cost exports</text>
+<rect x="434" y="390" width="332" height="158" rx="13" fill="white" stroke="#c7d6dc" stroke-width="1.5"/>
+<g transform="translate(456 410)">
+<path d="M0 1H26V24H0ZM6 8L11 13L6 18M14 18H21" stroke="#007469" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+</g>
+<text x="496" y="429" fill="#007469" font-weight="700" font-size="15">APP SERVICE PRINCIPAL</text>
+<text x="456" y="468" fill="#122f3c" font-weight="700" font-size="24">SQL warehouse</text>
+<text x="456" y="500" fill="#466270" font-weight="400" font-size="18">Builds 25+ gold tables</text>
+<text x="456" y="525" fill="#466270" font-weight="400" font-size="18">Shared-source views</text>
+<rect x="834" y="390" width="332" height="158" rx="13" fill="white" stroke="#c7d6dc" stroke-width="1.5"/>
+<g transform="translate(856 410)">
+<path d="M1 5C1 -1 25 -1 25 5S1 11 1 5M1 5V21C1 27 25 27 25 21V5M1 13C1 19 25 19 25 13" stroke="#007469" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+</g>
+<text x="896" y="429" fill="#007469" font-weight="700" font-size="15">POSTGRES</text>
+<text x="856" y="468" fill="#122f3c" font-weight="700" font-size="24">Lakebase</text>
+<text x="856" y="500" fill="#466270" font-weight="400" font-size="18">Serving copies of gold</text>
+<text x="856" y="525" fill="#466270" font-weight="400" font-size="18">Roles, settings and cache</text>
+<path d="M366 469H430" stroke="#007469" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 7"/>
+<path d="M422 462l8 7 -8 7" stroke="#007469" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M766 493H830" stroke="#007469" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 7"/>
+<path d="M822 486l8 7 -8 7" stroke="#007469" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M711 280V323H1000V386" stroke="#122f3c" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M993 378l7 8 7 -8" stroke="#122f3c" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="773" y="313" fill="#122f3c" font-weight="700" font-size="17">Default report reads</text>
+<path d="M539 280V386" stroke="#122f3c" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M532 378l7 8 7 -8" stroke="#122f3c" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="553" y="351" fill="#122f3c" font-weight="700" font-size="17">Builds, fallback and source filters</text>
+<rect x="34" y="580" width="1132" height="51" rx="10" fill="#e2efef"/>
+<text x="54" y="612" fill="#007469" font-weight="700" font-size="16">HTTP AUDIT</text>
+<text x="184" y="612" fill="#122f3c" font-weight="400" font-size="19">HTTP requests → application log   ·   Optional OTLP export → logs, metrics and traces</text>
+</svg>

@@ -120,6 +120,36 @@ the app does not need to become a metastore or account administrator.
 cover mismatched identities, unavailable scopes, partial results, and startup
 both before and after initial setup. See the [operator guide](PERMISSIONS.md).
 
+## HTTP access and OpenTelemetry
+
+The application logs `cost_obs.api_access` once at HTTP request completion,
+outside authorization, CORS and error handling. It does not rely on the
+OpenAPI list. This covers public and protected routes, hidden routes, static
+requests, health checks, malformed requests that reach the app, and unknown
+paths. It cannot observe traffic rejected upstream or guarantee a final event
+if the process is killed. Configure protected retention and monitor ingestion
+at your log destination; these events are not a tamper-proof ledger.
+
+Search by the response `X-Request-ID` to find the UTC timestamp, service,
+method, route template, HTTP status, outcome, duration, completion flag,
+actor alias, and role when evaluated. Unknown paths are `unmatched`. A
+cancelled stream can have a 200 status and `response_complete=false`.
+HTTP outcomes describe transport results, not business-level success.
+Use the separate access-change events for the result of a role or scope write.
+
+To enable export, configure `OTEL_EXPORTER_OTLP_ENDPOINT` with an approved
+HTTPS base URL, plus secret-backed `OTEL_EXPORTER_OTLP_HEADERS` if required.
+Redeploy the app. The SDK appends `/v1/logs`, `/v1/traces`, and `/v1/metrics`
+and exports in batches. No collector is contacted by default. Trace sampling
+does not sample access logs. `OTEL_SDK_DISABLED=true` disables external
+export without affecting local events.
+
+Verify with `GET /api/health`. Match the request ID in the local event and
+collector log, then check the trace ID if sampled. Check `cost_obs.http.requests`
+and `http.server.request.duration` by method, route, status and outcome.
+The metrics do not use actor or request IDs as dimensions. Export failures
+do not block requests; a collector outage can cause dropped batches.
+
 ## Audit trail for access changes
 
 Search the application logs for `cost_obs.access_change` (logger

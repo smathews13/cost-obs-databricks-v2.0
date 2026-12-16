@@ -8,7 +8,6 @@ import logging
 import os
 import threading
 import time
-import uuid
 import weakref
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -19,6 +18,7 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from backend.api_audit import AuditedFastAPI
 from backend.routers import (
     ai_gateway,
     aiml,
@@ -111,43 +111,6 @@ class UserAuthMiddleware:
                     reset_source_labels(sl_token)
         else:
             await self.app(scope, receive, send)
-
-
-class RequestLoggingMiddleware(BaseHTTPMiddleware):
-    """Middleware for request/response logging with correlation IDs."""
-
-    _SILENT_PATHS = {"/api/ping", "/api/health"}
-
-    async def dispatch(self, request: Request, call_next):
-        # Skip logging for high-frequency keepalive / health endpoints
-        if request.url.path in self._SILENT_PATHS:
-            return await call_next(request)
-
-        # Generate request ID for correlation
-        request_id = str(uuid.uuid4())[:8]
-        start_time = time.time()
-
-        # Log incoming request
-        logger.info(
-            f"[{request_id}] → {request.method} {request.url.path} "
-            f"(client: {request.client.host if request.client else 'unknown'})"
-        )
-
-        # Process request
-        response = await call_next(request)
-
-        # Calculate duration
-        duration_ms = (time.time() - start_time) * 1000
-
-        # Log response
-        logger.info(
-            f"[{request_id}] ← {response.status_code} in {duration_ms:.0f}ms"
-        )
-
-        # Add request ID to response headers for debugging
-        response.headers["X-Request-ID"] = request_id
-
-        return response
 
 
 class PrivacyMaskingMiddleware(BaseHTTPMiddleware):
@@ -431,7 +394,6 @@ def _run_mv_refresh(user_token: str | None = None, lookback_days: int = 180, for
     """Run CREATE OR REPLACE TABLE for all MV tables. Returns results dict."""
     import json
     import os
-    import time
     from datetime import datetime, timezone
 
     from backend.db import _user_token as _db_user_token
@@ -898,7 +860,7 @@ async def lifespan(app: FastAPI):
         logger.warning("Readiness executor shutdown failed (non-fatal): %s", _e)
 
 
-app = FastAPI(
+app = AuditedFastAPI(
     title="Cost Observability & Control (COC)",
     description="Cost observability and analytics control dashboard",
     version="0.1.0",
@@ -916,8 +878,6 @@ try:
 except Exception as _e:
     logger.warning("Usage tracking not enabled (non-fatal): %s", _e)
 
-# Request logging middleware
-app.add_middleware(RequestLoggingMiddleware)
 app.add_middleware(PrivacyMaskingMiddleware)
 
 # Request-scoped context for service-principal reports and configured sources.
