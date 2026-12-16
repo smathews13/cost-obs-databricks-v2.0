@@ -140,6 +140,8 @@ User email values are hashed before an event is sent.
 
 ## License and customization
 
+cost-obs is released under the Databricks License; see [LICENSE](LICENSE).
+
 Customers may customize their copy. Keep local changes in a fork and review
 upstream diffs before upgrading; customized deployments are supported by their
 owners, not by this repository's release process.
