@@ -1,33 +1,55 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">
-  <rect width="640" height="360" fill="#fffaf7"/>
-  <rect x="0" y="0" width="640" height="7" fill="#ff3621"/>
-  <text x="34" y="53" font-family="Arial, Helvetica, sans-serif" font-size="31" font-weight="700" fill="#1b3139">cost-obs</text>
-  <rect x="179" y="29" width="86" height="29" rx="14" fill="#ffebe7"/>
-  <text x="196" y="49" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="700" fill="#c22b1a">v2.1 Beta</text>
+  <title>cost-obs v2.1 Beta — Cost Observability for Databricks</title>
+  <desc>Three dimensional columns on a layered platform with a spend trend above them.</desc>
+  <rect width="640" height="360" fill="#0c2530"/>
 
-  <text x="35" y="92" font-family="Arial, Helvetica, sans-serif" font-size="17" font-weight="700" fill="#1b3139">Databricks account cost visibility</text>
-  <text x="51" y="127" font-family="Arial, Helvetica, sans-serif" font-size="14" fill="#344b55">• Spend, attribution, tagging, Apps, Genie and Unity Gateway</text>
-  <text x="51" y="153" font-family="Arial, Helvetica, sans-serif" font-size="14" fill="#344b55">• 25+ warehouse gold tables with Lakebase-first serving</text>
-  <text x="51" y="179" font-family="Arial, Helvetica, sans-serif" font-size="14" fill="#344b55">• DAB-only fresh installs and v1 upgrades</text>
+  <!-- Isometric grid behind the illustration. -->
+  <g fill="none" stroke="#183a46" stroke-width="1">
+    <path d="M310 0l330 165M390 0l250 125M470 0l170 85M550 0l90 45M630 0l10 5"/>
+    <path d="M350 60l290 145M370 110l270 135M370 150l270 135M370 190l270 135"/>
+    <path d="M370 230l260 130M330 250l220 110M290 270l180 90M250 290l140 70M210 310l100 50"/>
+    <path d="M350 60L470 0M350 100L550 0M370 130L630 0M370 170L640 35M370 210L640 75"/>
+    <path d="M370 250L640 115M230 360L640 155M310 360L640 195M390 360L640 235M470 360L640 275M550 360L640 315"/>
+  </g>
 
-  <rect x="35" y="216" width="160" height="74" rx="8" fill="#ffffff" stroke="#d7dee2" stroke-width="2"/>
-  <text x="84" y="245" font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="700" fill="#1b3139">React + FastAPI</text>
-  <text x="90" y="270" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#617680">2 application workers</text>
+  <!-- White cost-obs lockup with the orbit mark. -->
+  <g transform="translate(34 31)" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round">
+    <path d="M3 24a21 8 0 0 1 42 0"/>
+    <rect x="11" y="11" width="26" height="26" rx="7" fill="#ff3621" stroke="none"/>
+    <path d="M15 19l5.5 6 4-3.5 6.5 7" stroke-linejoin="round"/>
+    <circle cx="31" cy="28.5" r="2.4" fill="#fff" stroke="none"/>
+    <path d="M3 24a21 8 0 0 0 42 0"/>
+  </g>
+  <g font-family="Helvetica, Arial, sans-serif" font-weight="700" fill="#fff">
+    <text x="88" y="63" font-size="23">cost-obs</text>
+    <rect x="198" y="42" width="92" height="27" rx="13.5" fill="#193e48"/>
+    <text x="212" y="61" font-size="15" fill="#a3f5e8">v2.1 Beta</text>
+    <text x="35" y="157" font-size="54">Cost</text>
+    <text x="35" y="215" font-size="51">Observability</text>
+    <text x="37" y="268" font-size="30" fill="#85eada" font-weight="400">for Databricks</text>
+  </g>
 
-  <path d="M195 253 H230" stroke="#ff3621" stroke-width="3"/>
-  <polygon points="230,253 221,248 221,258" fill="#ff3621"/>
+  <!-- Floating data layers. -->
+  <path d="M370 271l120 60 120-60-120-60Z" fill="#10343f" stroke="#286271" stroke-width="1.5"/>
+  <path d="M370 257l120 60 120-60-120-60Z" fill="#174856" stroke="#399695" stroke-width="1.5"/>
+  <path d="M370 241l120 60v7l-120-60Z" fill="#27767e"/>
+  <path d="M490 301l120-60v7l-120 60Z" fill="#1c525f"/>
+  <path d="M370 241l120 60 120-60-120-60Z" fill="#154350" stroke="#63c8bf" stroke-width="1.5"/>
+  <path d="M410 261l120-60M450 281l120-60M410 221l120 60M450 201l120 60" stroke="#285d66" fill="none"/>
 
-  <rect x="231" y="216" width="160" height="74" rx="8" fill="#ffffff" stroke="#d7dee2" stroke-width="2"/>
-  <text x="280" y="245" font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="700" fill="#1b3139">Lakebase</text>
-  <text x="254" y="270" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#617680">Serving gold + app state</text>
+  <!-- Each column uses a lit top, front and shaded right face. -->
+  <path d="M522 115l24 12v98l-24-12Z" fill="#ff432d"/>
+  <path d="M546 127l24-12v98l-24 12Z" fill="#c92c20"/>
+  <path d="M522 115l24-12 24 12-24 12Z" fill="#ff9e82"/>
+  <path d="M466 166l24 12v75l-24-12Z" fill="#38d6c1"/>
+  <path d="M490 178l24-12v75l-24 12Z" fill="#139287"/>
+  <path d="M466 166l24-12 24 12-24 12Z" fill="#a1f8e6"/>
+  <path d="M410 216l24 12v37l-24-12Z" fill="#66b7e8"/>
+  <path d="M434 228l24-12v37l-24 12Z" fill="#387cac"/>
+  <path d="M410 216l24-12 24 12-24 12Z" fill="#b5e5ff"/>
 
-  <path d="M391 253 H426" stroke="#ff3621" stroke-width="3"/>
-  <polygon points="426,253 417,248 417,258" fill="#ff3621"/>
-
-  <rect x="427" y="216" width="178" height="74" rx="8" fill="#ffffff" stroke="#d7dee2" stroke-width="2"/>
-  <text x="462" y="245" font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="700" fill="#1b3139">Warehouse gold</text>
-  <text x="452" y="270" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#617680">Build, fallback, source labels</text>
-
-  <rect x="35" y="315" width="570" height="2" fill="#ffb5a9"/>
-  <text x="35" y="340" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#617680">Field-engineering beta • Customer deployment through Databricks Asset Bundles</text>
+  <!-- Illustrative trend, not customer usage. -->
+  <path d="M383 186l55-55 27 8 45-54 22 6 38-39" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="570" cy="52" r="16" fill="#582f31"/>
+  <circle cx="570" cy="52" r="9" fill="#ff432d" stroke="#fff" stroke-width="3"/>
 </svg>
