@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+from contextlib import ExitStack
 from unittest.mock import AsyncMock
 
 import pytest
@@ -24,6 +25,7 @@ def events(caplog):
 @pytest.fixture(autouse=True)
 def local(monkeypatch):
     monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_PROTOCOL", raising=False)
     monkeypatch.setenv("DATABRICKS_APP_NAME", "demo")
     monkeypatch.setenv("COST_OBS_MASKING_KEY", "test-key")
 
@@ -191,3 +193,23 @@ def test_otlp_batch_export_and_shutdown(monkeypatch, caplog, sampler):
     if sampler == "always_on":
         expected.add("traces")
     assert exported == {f"https://collector.example.org/v1/{signal}" for signal in expected}
+
+
+@pytest.mark.parametrize("protocol", ["grpc", "http/json"])
+def test_apps_grpc_sidecar_skips_export_but_keeps_audit(monkeypatch, caplog, protocol):
+    # Databricks Apps telemetry: gRPC-only sidecar on localhost:4314.
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4314")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", protocol)
+    monkeypatch.delenv("OTEL_SDK_DISABLED", raising=False)
+    assert api_audit.Signals.configured(ExitStack()) is None
+    assert any("OTLP export skipped" in r.getMessage() for r in caplog.records)
+    assert TestClient(api_audit.AuditedFastAPI()).get("/missing").status_code == 404
+    assert len(events(caplog)) == 1
+
+
+def test_explicit_http_protobuf_still_exports(monkeypatch):
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector.example.org")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+    monkeypatch.delenv("OTEL_SDK_DISABLED", raising=False)
+    with ExitStack() as cleanup:
+        assert api_audit.Signals.configured(cleanup) is not None

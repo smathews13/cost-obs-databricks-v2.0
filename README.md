@@ -167,7 +167,11 @@ request bodies or SQL.
 
 For optional OTLP/HTTP export of access logs, metrics and traces, set
 `OTEL_EXPORTER_OTLP_ENDPOINT` to an approved HTTPS collector base URL and
-redeploy. Keep `OTEL_EXPORTER_OTLP_HEADERS` in secret management. See
+redeploy. Keep `OTEL_EXPORTER_OTLP_HEADERS` in secret management. The export
+speaks OTLP/HTTP only: with Databricks Apps telemetry turned on, the platform
+points the endpoint at its gRPC sidecar (`OTEL_EXPORTER_OTLP_PROTOCOL=grpc`), so
+the app skips external export and logs why; Apps telemetry still collects the
+audit events from the app's logs. See
 [audit coverage and verification](docs/ACCESS_HARDENING.md#http-access-and-opentelemetry).
 Local audit logging is independent of trace sampling and product analytics.
 

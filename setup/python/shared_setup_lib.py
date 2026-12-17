@@ -919,6 +919,67 @@ def _ensure_genie_space(w) -> str:
     return space_id
 
 
+def _seed_genie_serialized(
+    w,
+    space_id: str,
+    trusted_assets,
+    instructions: str,
+    example_queries,
+    benchmark_questions,
+) -> bool:
+    """Write the whole curation as the space's serialized definition.
+
+    One PATCH of `serialized_space` (version 2: tables, text instructions,
+    example SQL, sample questions) is the supported way to configure a Genie
+    space; the per-section endpoints `_try_api_seed_genie` tries return 404 on
+    current workspaces. Ids are deterministic 32-hex strings, ascending within
+    each list. Returns False on any API error so the caller can try the legacy
+    endpoints.
+    """
+
+    def _ids(section: int, count: int) -> list[str]:
+        return [f"{section:02x}{n + 1:030x}" for n in range(count)]
+
+    tables = sorted(trusted_assets)
+    examples = list(example_queries)
+    questions = list(benchmark_questions)
+    serialized = {
+        "version": 2,
+        "config": {
+            "sample_questions": [
+                {"id": i, "question": [q]} for i, q in zip(_ids(1, len(questions)), questions)
+            ],
+        },
+        "data_sources": {"tables": [{"identifier": t} for t in tables]},
+        "instructions": {
+            "text_instructions": [{"id": _ids(2, 1)[0], "content": [instructions]}],
+            "example_question_sqls": [
+                {"id": i, "question": [e.question], "sql": [e.sql]}
+                for i, e in zip(_ids(3, len(examples)), examples)
+            ],
+        },
+    }
+    try:
+        current = w.api_client.do("GET", f"/api/2.0/genie/spaces/{space_id}") or {}
+        body = {
+            "title": current.get("title") or _GENIE_SPACE_NAME,
+            "description": current.get("description") or "Databricks cost questions over this account's usage and pricing.",
+            "warehouse_id": current.get("warehouse_id") or os.environ.get("DATABRICKS_WAREHOUSE_ID", ""),
+            "serialized_space": json.dumps(serialized),
+        }
+        if current.get("etag"):
+            body["etag"] = current["etag"]
+        w.api_client.do("PATCH", f"/api/2.0/genie/spaces/{space_id}", body=body)
+    except Exception as exc:
+        print(f"[seed_genie] Serialized-space curation failed ({type(exc).__name__}: {exc})")
+        return False
+    print(
+        f"[seed_genie] Curated space {space_id} via serialized_space: {len(tables)} tables, "
+        f"{len(examples)} example queries, {len(questions)} sample questions."
+    )
+    return True
+
+
 def seed_genie() -> None:
     """Create (if needed) and curate the customer Genie space.
 
@@ -972,8 +1033,16 @@ def seed_genie() -> None:
     # endpoints aren't part of the stable SDK yet, so we try a few known
     # candidate paths via the raw API client. If none succeed, we skip and
     # fall through to the manual-setup file (step 4).
-    api_seeded = False
-    api_seeded = _try_api_seed_genie(
+    # The serialized definition (one PATCH, the supported Genie API) first;
+    # the per-section endpoints are a fallback for older workspaces.
+    api_seeded = _seed_genie_serialized(
+        w,
+        genie_space_id,
+        TRUSTED_ASSETS,
+        INSTRUCTIONS,
+        EXAMPLE_QUERIES,
+        BENCHMARK_QUESTIONS,
+    ) or _try_api_seed_genie(
         w,
         genie_space_id,
         TRUSTED_ASSETS,
@@ -1007,6 +1076,7 @@ def seed_genie() -> None:
             "configuration section. Disable Genie or complete curation before retrying."
         )
     _verify_genie_curation(w, genie_space_id, TRUSTED_ASSETS)
+    _grant_genie_viewers(w, genie_space_id)
 
     with pg_conn() as conn:
         _mark_step_done(conn, "seed_genie", {
@@ -1061,6 +1131,43 @@ def _grant_app_sp_can_run_genie(w, space_id: str) -> bool:
         except Exception as exc:
             print(f"[seed_genie] Permissions path {path} unavailable ({type(exc).__name__}) — trying next.")
     return False
+
+
+def _grant_genie_viewers(w, space_id: str) -> None:
+    """Give the configured group CAN_RUN on the Genie space.
+
+    Ask Genie runs as the signed-in person (on-behalf-of), so everyone who uses
+    it needs CAN_RUN on the space; a space the setup identity creates is
+    otherwise open only to its creator and workspace admins. GENIE_VIEWER_GROUP
+    names the group ("users", every workspace user, by default); "none" skips
+    the grant. PATCH adds the grant without touching the existing ACL. Setup
+    fails if the grant doesn't apply, so a space nobody can use never ships
+    silently.
+    """
+    group = (os.environ.get("GENIE_VIEWER_GROUP") or "users").strip()
+    if group.lower() == "none":
+        print(
+            "[seed_genie] GENIE_VIEWER_GROUP=none: no group was given CAN_RUN. Grant it on the "
+            f"Genie space ({space_id}) to everyone who should use Ask Genie."
+        )
+        return
+    path = f"/api/2.0/permissions/genie/{space_id}"
+    w.api_client.do(
+        "PATCH",
+        path,
+        body={"access_control_list": [{"group_name": group, "permission_level": "CAN_RUN"}]},
+    )
+    acl = (w.api_client.do("GET", path) or {}).get("access_control_list", [])
+    if not any(
+        entry.get("group_name") == group
+        and any(
+            perm.get("permission_level") in ("CAN_RUN", "CAN_EDIT", "CAN_MANAGE")
+            for perm in entry.get("all_permissions", [])
+        )
+        for entry in acl
+    ):
+        raise RuntimeError(f"Genie space {space_id}: CAN_RUN for group '{group}' did not apply")
+    print(f"[seed_genie] Granted group '{group}' CAN_RUN on Genie space {space_id}.")
 
 
 def _verify_genie_curation(w, space_id: str, trusted_assets) -> None:

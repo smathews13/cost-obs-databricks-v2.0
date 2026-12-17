@@ -18,6 +18,11 @@ customer deployment.
 - Pass an existing space ID to reuse a customer-owned space.
 - Setup stores the resolved ID in Lakebase and grants the app service principal
   `CAN_RUN` when the permissions API is available.
+- Setup gives the `genie_viewer_group` bundle variable's group `CAN_RUN` on the
+  space, because Ask Genie runs as the signed-in user. The default, `users`, is
+  every workspace user; name a narrower group to limit Ask Genie, or `none` to
+  skip the grant and manage the space's permissions yourself. Setup fails if
+  the grant does not apply.
 
 The space is not an Apps resource binding because an empty space ID is rejected
 by the Apps API.
@@ -43,7 +48,7 @@ enforce that pool. The Genie cost tab remains available and scoped.
 
 The user therefore needs:
 
-- permission to use the Genie space;
+- permission to use the Genie space (`CAN_RUN`, from `genie_viewer_group`);
 - permission to use its SQL warehouse;
 - access to the curated Unity Catalog sources.
 

@@ -144,6 +144,12 @@ and exports in batches. No collector is contacted by default. Trace sampling
 does not sample access logs. `OTEL_SDK_DISABLED=true` disables external
 export without affecting local events.
 
+The exporters speak OTLP/HTTP (`http/protobuf`). Any other
+`OTEL_EXPORTER_OTLP_PROTOCOL` skips external export with a warning in the app
+logs. Databricks Apps telemetry sets `grpc` and points the endpoint at its
+sidecar, so with app telemetry on the app does not export itself; the audit
+events reach the telemetry tables through the app's logs.
+
 Verify with `GET /api/health`. Match the request ID in the local event and
 collector log, then check the trace ID if sampled. Check `cost_obs.http.requests`
 and `http.server.request.duration` by method, route, status and outcome.

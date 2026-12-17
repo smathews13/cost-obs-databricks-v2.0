@@ -1584,6 +1584,8 @@ def get_connection() -> Generator[Any, None, None]:
             server_hostname=_strip_host_scheme(host),
             http_path=http_path,
             access_token=user_token,
+            # No connector usage reporting: /telemetry-ext 429s under refresh bursts.
+            enable_telemetry=False,
             _socket_timeout=_CONNECTION_TIMEOUT,
         )
         try:
@@ -1601,6 +1603,8 @@ def get_connection() -> Generator[Any, None, None]:
             server_hostname=_strip_host_scheme(dev_host),
             http_path=http_path,
             access_token=dev_token,
+            # No connector usage reporting: /telemetry-ext 429s under refresh bursts.
+            enable_telemetry=False,
             _socket_timeout=_CONNECTION_TIMEOUT,
         )
     else:
@@ -1619,6 +1623,8 @@ def get_connection() -> Generator[Any, None, None]:
             server_hostname=server_hostname,
             http_path=http_path,
             access_token=access_token,
+            # No connector usage reporting: /telemetry-ext 429s under refresh bursts.
+            enable_telemetry=False,
             _socket_timeout=_CONNECTION_TIMEOUT,
         )
 
@@ -2014,13 +2020,21 @@ def _get_lakebase_pool() -> "psycopg_pool.ConnectionPool | None":
             # Inject OAuth credentials via a custom connection_class (see
             # _OAuthLakebaseConnection). This preserves psycopg_pool's connection
             # lifecycle — overriding pool._connect bypasses it and breaks getconn().
+            # A Lakebase endpoint with scale to zero closes open sessions when it
+            # suspends, so the first request after a quiet spell could get a dead
+            # pooled connection (the permissions read then failed closed and the
+            # user saw "no report access" until the next recheck). `check` tests a
+            # connection on checkout and replaces a dead one; `max_idle` closes
+            # idle ones before the shortest (5 minute) suspend timeout.
             pool = psycopg_pool.ConnectionPool(
                 conninfo=conninfo,
                 min_size=1,
                 max_size=10,
+                max_idle=240,
                 open=False,
                 connection_class=_OAuthLakebaseConnection,
                 configure=_configure_conn,
+                check=psycopg_pool.ConnectionPool.check_connection,
             )
             pool.open(wait=False)
             _lakebase_pool = pool
@@ -2229,14 +2243,28 @@ def lakebase_available() -> bool:
 
 
 def lakebase_query(sql: str, params: "tuple | dict | None" = None) -> list[dict[str, Any]]:
-    """Run a SELECT against Lakebase and return rows as a list of dicts."""
-    with get_pg_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(sql, params)
-            if cur.description is None:
-                return []
-            cols = [d[0] for d in cur.description]
-            return [dict(zip(cols, row)) for row in cur.fetchall()]
+    """Run a SELECT against Lakebase and return rows as a list of dicts.
+
+    A read is retried once when its connection dies under it (the endpoint
+    suspending between the pool's checkout check and the query). Only reads go
+    through here, so the retry cannot repeat a write.
+    """
+    import psycopg
+
+    for attempt in range(2):
+        try:
+            with get_pg_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(sql, params)
+                    if cur.description is None:
+                        return []
+                    cols = [d[0] for d in cur.description]
+                    return [dict(zip(cols, row)) for row in cur.fetchall()]
+        except psycopg.OperationalError as exc:
+            if attempt:
+                raise
+            logger.warning("Lakebase read lost its connection (%s); retrying once", type(exc).__name__)
+    return []
 
 
 def lakebase_execute(sql: str, params: "tuple | dict | None" = None) -> int:

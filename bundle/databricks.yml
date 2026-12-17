@@ -48,6 +48,13 @@ variables:
   enable_genie:
     description: Run and strictly verify Genie space curation during setup
     default: false
+  genie_viewer_group:
+    description: >
+      Workspace group given CAN_RUN on the Genie space during setup. Ask Genie runs as the signed-in
+      person, so everyone who should use it needs CAN_RUN. "users" (default) is every workspace user;
+      name a narrower group to limit it, or "none" to skip the grant and manage the space's
+      permissions yourself.
+    default: users
   enable_usage_policy:
     description: Create and verify the account serverless usage policy during setup
     default: false

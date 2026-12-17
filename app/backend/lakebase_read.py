@@ -57,6 +57,24 @@ def warehouse_view_fallback() -> bool:
         return True
 
 
+def gold_ws_filter(ws_filter: str) -> str:
+    """The workspace clause for the warehouse gold copy (unaliased `daily_*` tables).
+
+    Callers share one clause between the live system-table SQL, where the usage
+    table is aliased `u`, and the gold read. The gold tables have no alias, so
+    `CAST(u.workspace_id AS STRING)` would fail there with UNRESOLVED_COLUMN
+    whenever a workspace scope (COST_OBS_WORKSPACES or a saved policy) is active.
+    """
+    if not ws_filter:
+        return ""
+    return re.sub(
+        r"CAST\(\s*\w+\.workspace_id\s+AS\s+STRING\s*\)",
+        "CAST(workspace_id AS STRING)",
+        ws_filter,
+        flags=re.IGNORECASE,
+    )
+
+
 def pg_ws_filter(delta_ws_filter: str) -> str:
     """Translate the Delta workspace-filter clause to Postgres.
 
@@ -1867,7 +1885,7 @@ def gold_read(
             cat, sch = get_catalog_schema()
             sql = gold.format(
                 catalog=cat, schema=sch,
-                ws_filter=ws_clause + source_label_filter_clause(gold),
+                ws_filter=gold_ws_filter(ws_clause) + source_label_filter_clause(gold),
             )
             return execute_query(apply_mv_overrides(sql, cat, sch), params)
         if warehouse_view_fallback() and live_sql:

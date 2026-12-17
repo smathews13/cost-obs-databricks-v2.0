@@ -42,6 +42,21 @@ class Signals:
         endpoint = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip().rstrip("/")
         if not endpoint or os.getenv("OTEL_SDK_DISABLED", "").lower() == "true":
             return None
+        # The exporters here speak OTLP/HTTP (protobuf). Databricks Apps telemetry
+        # sets OTEL_EXPORTER_OTLP_ENDPOINT to its gRPC-only sidecar together with
+        # OTEL_EXPORTER_OTLP_PROTOCOL=grpc, where every HTTP export would fail, so
+        # any other protocol skips external export. Local audit events are unaffected,
+        # and Apps telemetry still collects them from the app's stdout.
+        protocol = os.getenv("OTEL_EXPORTER_OTLP_PROTOCOL", "").strip().lower() or "http/protobuf"
+        if protocol != "http/protobuf":
+            diagnostics.warning(
+                "OTLP export skipped: OTEL_EXPORTER_OTLP_PROTOCOL=%s, and this app exports "
+                "OTLP/HTTP only. To export to your own collector, set "
+                "OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf with its HTTPS endpoint. Local API "
+                "audit events stay on.",
+                protocol,
+            )
+            return None
         url = urlsplit(endpoint)
         if (
             not url.hostname

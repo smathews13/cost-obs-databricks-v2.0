@@ -76,7 +76,7 @@ def _gold_then_live(name: str, pg_tmpl: str, params: dict, live_sql: str, ws_cla
     system.billing.usage and must not run for ordinary dashboard views.
     """
     from backend.db import apply_mv_overrides, get_catalog_schema
-    from backend.lakebase_read import dual_read, warehouse_view_fallback
+    from backend.lakebase_read import dual_read, gold_ws_filter, warehouse_view_fallback
     from backend.materialized_views_extra import AIML_GOLD_SQL
 
     def _fetch():
@@ -85,7 +85,7 @@ def _gold_then_live(name: str, pg_tmpl: str, params: dict, live_sql: str, ws_cla
             cat, sch = get_catalog_schema()
             sql = gold.format(
                 catalog=cat, schema=sch,
-                ws_filter=ws_clause + source_label_filter_clause(gold),
+                ws_filter=gold_ws_filter(ws_clause) + source_label_filter_clause(gold),
             )
             return execute_query(apply_mv_overrides(sql, cat, sch), params)
         if warehouse_view_fallback():

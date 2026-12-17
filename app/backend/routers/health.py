@@ -985,6 +985,8 @@ async def setup_diagnostics() -> dict[str, Any]:
                 server_hostname=hostname,
                 http_path=http_path,
                 access_token=access_token,
+                # No connector usage reporting: /telemetry-ext 429s under refresh bursts.
+                enable_telemetry=False,
                 _socket_timeout=30,
             )
             with conn.cursor() as cur:
@@ -1011,6 +1013,8 @@ async def setup_diagnostics() -> dict[str, Any]:
                 server_hostname=hostname,
                 http_path=http_path,
                 access_token=user_tok,
+                # No connector usage reporting: /telemetry-ext 429s under refresh bursts.
+                enable_telemetry=False,
                 _socket_timeout=30,
             )
             with conn.cursor() as cur:
@@ -1043,6 +1047,8 @@ async def setup_diagnostics() -> dict[str, Any]:
                 server_hostname=hostname,
                 http_path=http_path,
                 access_token=token,
+                # No connector usage reporting: /telemetry-ext 429s under refresh bursts.
+                enable_telemetry=False,
                 _socket_timeout=30,
             )
             for tbl in [
@@ -1078,6 +1084,8 @@ async def setup_diagnostics() -> dict[str, Any]:
                 server_hostname=hostname,
                 http_path=http_path,
                 access_token=user_tok,
+                # No connector usage reporting: /telemetry-ext 429s under refresh bursts.
+                enable_telemetry=False,
                 _socket_timeout=30,
             )
             with conn.cursor() as cur:

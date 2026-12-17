@@ -106,7 +106,7 @@ def test_system_grant_uses_metastore_admin_token_including_audit(monkeypatch, co
     assert out["ok"] and out["applied"] == len(setup.SYSTEM_TABLE_GRANTS)
     connect.assert_called_once_with(
         server_hostname="workspace.example.com", http_path="/sql/1.0/warehouses/wh-1",
-        access_token="caller-token",
+        access_token="caller-token", enable_telemetry=False,
     )
     ran = [c.args[0] for c in cursor.execute.call_args_list]
     assert "GRANT SELECT ON TABLE `system`.`access`.`audit` TO `app-sp`" in ran

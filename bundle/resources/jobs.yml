@@ -88,6 +88,7 @@ resources:
               # Empty GENIE_SPACE_ID: seed_genie creates (or reuses) the cost-obs space.
               GENIE_SPACE_ID: ${var.genie_space_id}
               ENABLE_GENIE: ${var.enable_genie}
+              GENIE_VIEWER_GROUP: ${var.genie_viewer_group}
               # APP_NAME lets seed_genie resolve the app SP's client_id to grant
               # it CAN_RUN on the Genie space at runtime (binding is not in the DAB).
               APP_NAME: ${var.app_name}

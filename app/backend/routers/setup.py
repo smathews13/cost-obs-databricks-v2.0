@@ -688,6 +688,8 @@ def _apply_caller_grants(user_token: str, grant_stmts: list[tuple[str, str]]) ->
             server_hostname=host.removeprefix("https://").removeprefix("http://").rstrip("/"),
             http_path=http_path,
             access_token=user_token,
+            # No connector usage reporting: /telemetry-ext 429s under refresh bursts.
+            enable_telemetry=False,
         ) as conn, conn.cursor() as cursor:
             for sql_stmt, label in grant_stmts:
                 try:
