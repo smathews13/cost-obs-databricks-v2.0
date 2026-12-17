@@ -100,6 +100,15 @@ def _check_paths(root: Path) -> list[str]:
         for relative in REQUIRED_PATHS
         if not (root / relative).is_file()
     )
+    # Every notebook a public bundle job runs must ship (an unanchored "notebooks"
+    # exclude once dropped setup/notebooks while the jobs still pointed at it).
+    for bundle_file in sorted((root / "bundle").rglob("*.yml")):
+        for match in re.finditer(r"\$\{workspace\.root_path\}/files/(\S+)", bundle_file.read_text()):
+            relative = match.group(1).strip("'\"")
+            if not any((root / candidate).is_file() for candidate in (relative, relative + ".py")):
+                errors.append(
+                    f"{bundle_file.relative_to(root)}: job file {relative} is missing from the public tree"
+                )
     targets = root / "bundle" / "targets"
     if targets.is_dir():
         unexpected = sorted({path.name for path in targets.glob("*.yml")} - PUBLIC_TARGETS)

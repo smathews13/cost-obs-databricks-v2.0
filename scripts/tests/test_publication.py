@@ -53,6 +53,29 @@ def test_publication_policy_excludes_every_non_customer_bundle_target():
         assert f"bundle/targets/{target}" in policy
 
 
+def test_public_derivation_ships_setup_notebooks_but_not_root_notebooks(tmp_path: Path):
+    stage = tmp_path / "stage"
+    subprocess.run(
+        ["bash", str(ROOT / "mirror" / "derive-public-tree.sh"), str(ROOT), str(stage)],
+        check=True,
+    )
+    shipped = sorted(path.name for path in (stage / "setup" / "notebooks").glob("*.py"))
+    assert shipped == sorted(path.name for path in (ROOT / "setup" / "notebooks").glob("*.py"))
+    assert not (stage / "notebooks").exists()
+
+
+def test_validator_rejects_missing_job_notebook(tmp_path: Path):
+    stage = tmp_path / "stage"
+    subprocess.run(
+        ["bash", str(ROOT / "mirror" / "derive-public-tree.sh"), str(ROOT), str(stage)],
+        check=True,
+    )
+    (stage / "setup" / "notebooks" / "03_seed_genie.py").unlink()
+    assert any(
+        "setup/notebooks/03_seed_genie is missing" in error for error in validate_public_tree(stage)
+    )
+
+
 def test_validator_rejects_internal_marker(tmp_path: Path):
     stage = tmp_path / "stage"
     subprocess.run(

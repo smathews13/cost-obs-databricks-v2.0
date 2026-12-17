@@ -59,7 +59,9 @@ docs/dbsql_cost_sql_snippets.md
 docs/feature_scope_proactive_alerts.md
 docs/prpr_reference.sql
 docs/product_gap_issues.json
-notebooks
+# Root notebooks only: unanchored, rsync also dropped setup/notebooks, which the
+# public bundle's setup job runs.
+/notebooks
 
 # Internal branding and unreleased product surfaces
 thumbnails
