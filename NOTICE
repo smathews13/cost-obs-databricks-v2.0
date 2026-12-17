@@ -1,0 +1,162 @@
+Copyright (2026) Databricks, Inc. This Software includes software developed at Databricks (https://www.databricks.com/) and its use is subject to the included LICENSE file.
+
+Dependencies are grouped below by license. The full text of each license is available via the link in the section header.
+
+
+MIT License
+This Software contains code from the following open source projects, licensed under the MIT license (https://opensource.org/licenses/MIT).
+
+Package: @tanstack/react-query
+Project URL: https://github.com/TanStack/query
+Copyright: Copyright (c) 2021-present Tanner Linsley
+
+
+Package: cachetools
+Project URL: https://github.com/tkem/cachetools
+Copyright: Copyright (c) 2014-2026 Thomas Kemmer
+
+
+Package: clsx
+Project URL: https://github.com/lukeed/clsx
+Copyright: Copyright (c) Luke Edwards luke.edwards05@gmail.com (lukeed.com)
+
+
+Package: date-fns
+Project URL: https://github.com/date-fns/date-fns
+Copyright: Copyright (C) 2026 Sasha Koss
+
+
+Package: fastapi
+Project URL: https://github.com/fastapi/fastapi
+Copyright: Copyright (c) 2018 Sebastián Ramírez
+
+
+Package: jspdf
+Project URL: https://github.com/parallax/jsPDF
+Copyright: (c) 2010-2025 James Hall, https://github.com/MrRio/jsPDF; (c) 2015-2025 yWorks GmbH, https://www.yworks.com/
+
+
+Package: jspdf-autotable
+Project URL: https://github.com/simonbengtsson/jsPDF-AutoTable
+Copyright: Copyright (c) 2014 Simon Bengtsson, https://github.com/simonbengtsson/jspdf-autotable
+
+
+Package: python-docx
+Project URL: https://github.com/python-openxml/python-docx
+Copyright: Copyright (c) 2013 Steve Canny, https://github.com/scanny
+
+
+Package: react
+Project URL: https://github.com/facebook/react
+Copyright: Copyright (c) Meta Platforms, Inc. and affiliates.
+
+
+Package: react-dom
+Project URL: https://github.com/facebook/react/tree/main/packages/react-dom
+Copyright: Copyright (c) Meta Platforms, Inc. and affiliates.
+
+
+Package: recharts
+Project URL: https://github.com/recharts/recharts
+Copyright: Copyright (c) 2015-present recharts
+
+
+Package: tailwind-merge
+Project URL: https://github.com/dcastil/tailwind-merge
+Copyright: Copyright (c) 2021 Dany Castillo
+
+
+Apache License 2.0
+This Software contains code from the following open source projects, licensed under the Apache 2.0 license (https://www.apache.org/licenses/LICENSE-2.0).
+
+Package: class-variance-authority
+Project URL: https://github.com/joe-bell/cva
+Copyright: Copyright 2022-present Joe Bell
+
+
+Package: databricks-sdk
+Project URL: https://github.com/databricks/databricks-sdk-py
+Copyright: Copyright 2023 Databricks, Inc. All rights reserved.
+
+
+Package: databricks-sql-connector
+Project URL: https://github.com/databricks/databricks-sql-python
+Copyright: Copyright Databricks, Inc.
+
+
+Package: opentelemetry-exporter-otlp-proto-http
+Project URL: https://github.com/open-telemetry/opentelemetry-python/tree/main/exporter/opentelemetry-exporter-otlp-proto-http
+Copyright: Copyright The OpenTelemetry Authors
+
+
+Package: opentelemetry-sdk
+Project URL: https://github.com/open-telemetry/opentelemetry-python/tree/main/opentelemetry-sdk
+Copyright: Copyright The OpenTelemetry Authors
+
+
+Package: python-multipart
+Project URL: https://github.com/Kludex/python-multipart
+Copyright: Copyright python-multipart Authors.
+
+
+BSD 3-Clause License
+This Software contains code from the following open source projects, licensed under the BSD 3-Clause license (https://opensource.org/license/bsd-3-clause).
+
+Package: httpx
+Project URL: https://github.com/encode/httpx
+Copyright: Copyright © 2019, Encode OSS Ltd.
+
+
+Package: python-dotenv
+Project URL: https://github.com/theskumar/python-dotenv
+Copyright: Copyright (c) 2014, Saurabh Kumar (python-dotenv), 2013, Ted Tieken (django-dotenv-rw), 2013, Jacob Kaplan-Moss (django-dotenv)
+
+
+Package: uvicorn
+Project URL: https://github.com/Kludex/uvicorn
+Copyright: Copyright © 2017-present, Encode OSS Ltd. All rights reserved.
+
+
+ISC License
+This Software contains code from the following open source projects, licensed under the ISC license (https://opensource.org/licenses/ISC).
+
+Package: lucide-react
+Project URL: https://github.com/lucide-icons/lucide/tree/main/packages/lucide-react
+Copyright: Copyright (c) 2026 Lucide Icons and Contributors; Copyright (c) 2013-present Cole Bemis
+
+
+Apache License 2.0 or Mozilla Public License 2.0
+This Software contains code from the following open source projects, licensed under the Apache 2.0 or Mozilla Public License 2.0 (https://www.apache.org/licenses/LICENSE-2.0 and https://www.mozilla.org/en-US/MPL/2.0/).
+
+Package: dompurify
+Project URL: https://github.com/cure53/DOMPurify
+Copyright: Copyright dompurify Authors.
+
+
+Databricks (DB) License
+This Software contains code from the following open source projects, licensed under the Databricks (DB) license (https://www.databricks.com/legal/db-license).
+
+Package: dbdemos-tracker
+Project URL: https://github.com/databricks-demos/dbdemos
+Copyright: Copyright (2022) Databricks, Inc.
+
+
+GNU Lesser General Public License 3.0
+This Software contains code from the following open source projects, licensed under the GNU Lesser General Public License 3.0 (https://www.gnu.org/licenses/lgpl-3.0.html).
+
+Package: psycopg
+Project URL: https://github.com/psycopg/psycopg
+Copyright: Copyright (C) 2020 The Psycopg Team;
+
+
+SIL Open Font License 1.1
+This Software contains code from the following open source projects, licensed under the SIL Open Font License 1.1 (https://openfontlicense.org/).
+
+Package: DM Mono web fonts
+Project URL: https://github.com/googlefonts/dm-mono
+Copyright: Copyright 2020 The DM Mono Project Authors (https://www.github.com/googlefonts/dm-mono)
+
+
+Package: DM Sans web fonts
+Project URL: https://github.com/googlefonts/dm-fonts
+Copyright: Copyright 2014 The DM Sans Project Authors (https://github.com/googlefonts/dm-fonts)
